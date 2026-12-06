@@ -73,7 +73,11 @@ export const api = {
     invoke<AuditEntry[]>("query_audit_logs", { request }),
 
   pickDirectory: async (): Promise<string | null> => {
-    const selected = await open({ directory: true, multiple: false });
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      title: "选择项目目录",
+    });
     return typeof selected === "string" ? selected : null;
   },
 };

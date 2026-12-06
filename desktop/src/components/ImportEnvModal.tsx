@@ -33,6 +33,7 @@ export function ImportEnvModal({
     scope.kind === "global" ? "global" : "project_main",
   );
   const [preview, setPreview] = useState<DotenvPreviewItem[]>([]);
+  const [dragging, setDragging] = useState(false);
   const [importing, setImporting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -117,12 +118,32 @@ export function ImportEnvModal({
             rows={5}
             value={dotenvContent}
             onChange={(e) => void handlePreview(e.target.value)}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={async (e) => {
+              e.preventDefault();
+              setDragging(false);
+              const file = e.dataTransfer.files?.[0];
+              if (!file) return;
+              const text = await file.text();
+              await handlePreview(text);
+            }}
             placeholder={"OPENAI_API_KEY=sk-...\nDATABASE_URL=postgres://..."}
             autoCorrect="off"
             autoCapitalize="none"
             spellCheck={false}
-            className="w-full rounded-lg border border-slate-300 bg-white p-3 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-emerald-600"
+            className={`w-full rounded-lg border p-3 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-emerald-600 ${
+              dragging
+                ? "border-emerald-500 bg-emerald-50/40"
+                : "border-slate-300 bg-white"
+            }`}
           />
+          <p className="mt-1 text-[11px] text-slate-400">
+            支持直接拖入 .env 文件；macOS 选择框中按 ⌘ + Shift + . 可显示隐藏文件
+          </p>
         </div>
 
         {preview.length > 0 && (
