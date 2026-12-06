@@ -141,7 +141,7 @@ export function App() {
     (!systemStatus.globalConfigExists || !systemStatus.defaultStorageMode);
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-white text-slate-900">
+    <div className="flex h-full w-full overflow-hidden bg-white text-slate-900">
       <Sidebar
         scope={scope}
         onSelectScope={handleSelectScope}
@@ -165,7 +165,7 @@ export function App() {
           loading={loading}
         />
 
-        <main className="flex-1 overflow-y-auto px-6 py-5">
+        <main className="flex-1 overflow-y-auto overflow-x-hidden overscroll-none px-5 py-4">
           {systemStatus && !systemStatus.fnoxFound && (
             <div
               role="alert"

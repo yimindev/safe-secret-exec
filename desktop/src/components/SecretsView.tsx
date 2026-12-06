@@ -193,15 +193,15 @@ export function SecretsView({
           </p>
         </div>
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
+        <div className="overflow-x-auto overscroll-x-none rounded-xl border border-slate-200 bg-white shadow-xs">
           <table className="w-full border-collapse text-left text-xs">
             <caption className="sr-only">密钥列表</caption>
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-medium text-slate-500">
-                <th scope="col" className="px-4 py-3">名称</th>
-                <th scope="col" className="px-4 py-3">值</th>
-                <th scope="col" className="px-4 py-3">备注</th>
-                <th scope="col" className="px-4 py-3 text-right">操作</th>
+                <th scope="col" className="px-3.5 py-2.5">名称</th>
+                <th scope="col" className="px-3.5 py-2.5">值</th>
+                <th scope="col" className="px-3.5 py-2.5">备注</th>
+                <th scope="col" className="px-3.5 py-2.5 text-right">操作</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -213,7 +213,7 @@ export function SecretsView({
                 const isInheritedGlobal = scope.kind === "project" && s.sourceKind === "global";
                 return (
                   <tr key={`${s.sourcePath}-${s.key}`} className="hover:bg-slate-50/80">
-                    <td className="px-4 py-3">
+                    <td className="px-3.5 py-2.5">
                       <div className="flex items-center gap-2">
                         <span className="font-mono font-medium text-slate-900">{s.key}</span>
                         {isInheritedGlobal && (
@@ -223,7 +223,7 @@ export function SecretsView({
                         )}
                       </div>
                     </td>
-                    <td className="max-w-xs px-4 py-3">
+                    <td className="max-w-[200px] px-3.5 py-2.5">
                       {isRevealed ? (
                         <code className="inline-block max-w-full truncate rounded bg-slate-100 px-2 py-0.5 font-mono text-slate-900 select-all">
                           {value}
@@ -237,12 +237,12 @@ export function SecretsView({
                         </span>
                       )}
                     </td>
-                    <td className="max-w-xs px-4 py-3">
+                    <td className="max-w-[180px] px-3.5 py-2.5">
                       <span className="line-clamp-1 text-slate-600">
                         {s.description ?? <span className="text-slate-300">—</span>}
                       </span>
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="px-3.5 py-2.5">
                       <div className="flex items-center justify-end gap-1">
                         <button
                           type="button"

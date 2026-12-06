@@ -56,7 +56,7 @@ export function Modal({
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
       </div>
-      <div className="max-h-[80vh] overflow-y-auto px-5 py-4">{children}</div>
+      <div className="max-h-[80vh] overflow-y-auto overscroll-none px-5 py-4">{children}</div>
     </dialog>
   );
 }

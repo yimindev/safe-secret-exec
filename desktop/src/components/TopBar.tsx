@@ -31,7 +31,7 @@ export function TopBar({
   const showProfileSwitcher = viewMode === "secrets" && profiles.length > 1;
 
   return (
-    <header className="border-b border-slate-200/80 bg-white px-6 py-3.5">
+    <header className="border-b border-slate-200/80 bg-white px-5 py-3">
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
           <h1 className="truncate text-base font-semibold text-slate-900">{scopeTitle}</h1>

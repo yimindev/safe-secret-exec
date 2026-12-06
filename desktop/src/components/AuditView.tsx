@@ -157,15 +157,15 @@ export function AuditView({ scope, onError }: AuditViewProps) {
           </p>
         </div>
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
+        <div className="overflow-x-auto overscroll-x-none rounded-xl border border-slate-200 bg-white shadow-xs">
           <table className="w-full border-collapse text-left text-xs">
             <caption className="sr-only">密钥访问记录</caption>
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-medium text-slate-500">
-                <th scope="col" className="px-4 py-3">时间</th>
-                <th scope="col" className="px-4 py-3">密钥名称</th>
-                <th scope="col" className="px-4 py-3">来源</th>
-                <th scope="col" className="px-4 py-3">动作</th>
+                <th scope="col" className="px-3.5 py-2.5">时间</th>
+                <th scope="col" className="px-3.5 py-2.5">密钥名称</th>
+                <th scope="col" className="px-3.5 py-2.5">来源</th>
+                <th scope="col" className="px-3.5 py-2.5">动作</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -173,13 +173,13 @@ export function AuditView({ scope, onError }: AuditViewProps) {
                 const info = formatCommandLabel(entry.command);
                 return (
                   <tr key={`${entry.ts}-${entry.secret}-${idx}`} className="hover:bg-slate-50/80">
-                    <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px] text-slate-500">
+                    <td className="whitespace-nowrap px-3.5 py-2.5 font-mono text-[11px] text-slate-500">
                       {formatLocalTime(entry.ts)}
                     </td>
-                    <td className="px-4 py-2.5 font-mono font-medium text-slate-900">
+                    <td className="px-3.5 py-2.5 font-mono font-medium text-slate-900">
                       {entry.secret}
                     </td>
-                    <td className="px-4 py-2.5">
+                    <td className="px-3.5 py-2.5">
                       <span
                         className={`rounded px-2 py-0.5 text-[11px] font-medium ${
                           info.isAi
@@ -190,7 +190,7 @@ export function AuditView({ scope, onError }: AuditViewProps) {
                         {info.source}
                       </span>
                     </td>
-                    <td className="px-4 py-2.5 text-slate-600">{info.action}</td>
+                    <td className="px-3.5 py-2.5 text-slate-600">{info.action}</td>
                   </tr>
                 );
               })}
