@@ -10,6 +10,8 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use zeroize::Zeroizing;
 
 #[derive(Clone, Default)]
@@ -73,8 +75,25 @@ impl FnoxRunner {
                 return PathBuf::from(xdg).join("fnox");
             }
         }
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-        PathBuf::from(home).join(".config").join("fnox")
+        #[cfg(windows)]
+        {
+            if let Some(home) = user_home_dir() {
+                return home.join("AppData").join("Local").join("fnox");
+            }
+            if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+                if !local_app_data.trim().is_empty() {
+                    return PathBuf::from(local_app_data).join("fnox");
+                }
+            }
+            return PathBuf::from(".").join("fnox");
+        }
+        #[cfg(not(windows))]
+        {
+            user_home_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join(".config")
+                .join("fnox")
+        }
     }
 
     pub fn global_config_file(&self) -> PathBuf {
@@ -93,21 +112,53 @@ impl FnoxRunner {
         }
         if let Ok(path_var) = std::env::var("PATH") {
             for dir in std::env::split_paths(&path_var) {
-                let p = dir.join("fnox");
-                if p.is_file() {
-                    return Some(p);
+                #[cfg(windows)]
+                {
+                    for name in ["fnox.exe", "fnox.cmd"] {
+                        let p = dir.join(name);
+                        if p.is_file() {
+                            return Some(p);
+                        }
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    let p = dir.join("fnox");
+                    if p.is_file() {
+                        return Some(p);
+                    }
                 }
             }
         }
-        let home = std::env::var("HOME").unwrap_or_default();
-        let fallbacks = [
-            PathBuf::from("/opt/homebrew/bin/fnox"),
-            PathBuf::from("/usr/local/bin/fnox"),
-            PathBuf::from(&home).join(".local/bin/fnox"),
-            PathBuf::from(&home).join(".cargo/bin/fnox"),
-            PathBuf::from(&home).join(".local/share/mise/shims/fnox"),
-        ];
-        fallbacks.into_iter().find(|p| p.is_file())
+        #[cfg(windows)]
+        {
+            let mut fallbacks: Vec<PathBuf> = Vec::new();
+            if let Some(home) = user_home_dir() {
+                fallbacks.push(home.join(".cargo").join("bin").join("fnox.exe"));
+                fallbacks.push(home.join("scoop").join("shims").join("fnox.exe"));
+                fallbacks.push(home.join(".local").join("bin").join("fnox.exe"));
+            }
+            if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+                if !local_app_data.trim().is_empty() {
+                    let base = PathBuf::from(local_app_data);
+                    fallbacks.push(base.join("mise").join("shims").join("fnox.exe"));
+                    fallbacks.push(base.join("Programs").join("fnox").join("fnox.exe"));
+                }
+            }
+            fallbacks.into_iter().find(|p| p.is_file())
+        }
+        #[cfg(not(windows))]
+        {
+            let home = user_home_dir().unwrap_or_default();
+            let fallbacks = [
+                PathBuf::from("/opt/homebrew/bin/fnox"),
+                PathBuf::from("/usr/local/bin/fnox"),
+                home.join(".local/bin/fnox"),
+                home.join(".cargo/bin/fnox"),
+                home.join(".local/share/mise/shims/fnox"),
+            ];
+            fallbacks.into_iter().find(|p| p.is_file())
+        }
     }
 
     pub fn resolve_scope_cwd(&self, scope: &ScopeTarget) -> Result<PathBuf, String> {
@@ -154,12 +205,16 @@ impl FnoxRunner {
         stdin_payload: Option<Zeroizing<String>>,
         allow_interactive: bool,
     ) -> Result<ExecOutput, String> {
-        let bin = self.resolve_fnox_binary(custom_bin).ok_or_else(|| {
-            "fnox binary not found. Install via `brew install fnox` or set custom path in Settings."
-                .to_string()
-        })?;
+        let bin = self
+            .resolve_fnox_binary(custom_bin)
+            .ok_or_else(missing_fnox_message)?;
 
         let mut cmd = Command::new(&bin);
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
         if let Some(dir) = cwd {
             cmd.current_dir(dir);
         }
@@ -169,6 +224,7 @@ impl FnoxRunner {
         }
         if let Some(state_dir) = &self.state_home_override {
             cmd.env("XDG_STATE_HOME", state_dir);
+            cmd.env("FNOX_STATE_DIR", state_dir);
         }
         if !allow_interactive {
             cmd.env("FNOX_NON_INTERACTIVE", "1");
@@ -270,7 +326,7 @@ impl FnoxRunner {
                 false,
                 None,
                 None,
-                Some("fnox binary was not found in PATH or standard Homebrew/Cargo directories.".into()),
+                Some(missing_fnox_message()),
             ),
         };
 
@@ -821,6 +877,40 @@ impl FnoxRunner {
     }
 }
 
+fn user_home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        if let Ok(up) = std::env::var("USERPROFILE") {
+            if !up.trim().is_empty() {
+                return Some(PathBuf::from(up));
+            }
+        }
+        if let (Ok(drive), Ok(path)) = (std::env::var("HOMEDRIVE"), std::env::var("HOMEPATH")) {
+            let combined = format!("{drive}{path}");
+            if !combined.trim().is_empty() {
+                return Some(PathBuf::from(combined));
+            }
+        }
+    }
+    std::env::var("HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+}
+
+fn missing_fnox_message() -> String {
+    #[cfg(windows)]
+    {
+        "fnox binary not found. Install via `winget install jdx.fnox` or `scoop install fnox`, or set custom path in Settings."
+            .to_string()
+    }
+    #[cfg(not(windows))]
+    {
+        "fnox binary not found. Install via `brew install fnox` or set custom path in Settings."
+            .to_string()
+    }
+}
+
 fn parse_dotenv_entries(content: &str) -> Vec<(String, Zeroizing<String>)> {
     let mut out = Vec::new();
     for raw_line in content.lines() {
@@ -906,11 +996,11 @@ fn build_write_target_args(
         }
         (ScopeTarget::Project { .. }, TargetConfigFile::ProjectMain) => {
             args.push("-c".into());
-            args.push("./fnox.toml".into());
+            args.push(format!(".{}fnox.toml", std::path::MAIN_SEPARATOR));
         }
         (ScopeTarget::Project { .. }, TargetConfigFile::ProjectLocal) => {
             args.push("-c".into());
-            args.push("./fnox.local.toml".into());
+            args.push(format!(".{}fnox.local.toml", std::path::MAIN_SEPARATOR));
         }
     }
     let prof = profile.trim();

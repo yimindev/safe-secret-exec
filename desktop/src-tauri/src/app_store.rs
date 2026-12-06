@@ -9,6 +9,20 @@ pub struct AppStore {
     prefs: AppPreferences,
 }
 
+fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let raw = path.to_string_lossy();
+        if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{unc}"));
+        }
+        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+            return PathBuf::from(stripped);
+        }
+    }
+    path
+}
+
 impl AppStore {
     pub fn load_or_default(app_data_dir: &Path) -> Result<Self, String> {
         fs::create_dir_all(app_data_dir)
@@ -30,12 +44,6 @@ impl AppStore {
 
     pub fn update_preferences(&mut self, next: AppPreferences) -> Result<AppPreferences, String> {
         let mut sanitized = next;
-        if sanitized.reveal_timeout_secs < 3 {
-            sanitized.reveal_timeout_secs = 3;
-        }
-        if sanitized.clipboard_clear_secs < 5 {
-            sanitized.clipboard_clear_secs = 5;
-        }
         sanitized.custom_fnox_path = sanitized
             .custom_fnox_path
             .as_deref()
@@ -56,7 +64,7 @@ impl AppStore {
         if !path_buf.exists() || !path_buf.is_dir() {
             return Err(format!("Directory does not exist: {trimmed}"));
         }
-        let canonical = fs::canonicalize(&path_buf).unwrap_or(path_buf);
+        let canonical = strip_windows_verbatim_prefix(fs::canonicalize(&path_buf).unwrap_or(path_buf));
         let canonical_str = canonical.to_string_lossy().to_string();
 
         if !self.prefs.projects.iter().any(|p| p.path == canonical_str) {

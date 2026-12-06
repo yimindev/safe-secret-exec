@@ -1,0 +1,11 @@
+{
+  "bundle": {
+    "targets": ["dmg"],
+    "resources": {
+      "resources/zh-Hans.lproj": "zh-Hans.lproj"
+    },
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    }
+  }
+}

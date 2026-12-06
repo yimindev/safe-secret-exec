@@ -24,36 +24,13 @@ pub struct RegisteredProject {
     pub added_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppPreferences {
     #[serde(default)]
     pub projects: Vec<RegisteredProject>,
     #[serde(default)]
     pub custom_fnox_path: Option<String>,
-    #[serde(default = "default_reveal_timeout")]
-    pub reveal_timeout_secs: u64,
-    #[serde(default = "default_clipboard_clear")]
-    pub clipboard_clear_secs: u64,
-}
-
-fn default_reveal_timeout() -> u64 {
-    15
-}
-
-fn default_clipboard_clear() -> u64 {
-    30
-}
-
-impl Default for AppPreferences {
-    fn default() -> Self {
-        Self {
-            projects: Vec::new(),
-            custom_fnox_path: None,
-            reveal_timeout_secs: default_reveal_timeout(),
-            clipboard_clear_secs: default_clipboard_clear(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize)]

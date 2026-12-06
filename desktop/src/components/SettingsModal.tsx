@@ -41,6 +41,7 @@ export function SettingsModal({
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
+  const isWindows = systemStatus?.platform === "windows";
   const [checking, setChecking] = useState(false);
   const [checkReport, setCheckReport] = useState<CheckReport | null>(null);
   const [testMsg, setTestMsg] = useState<string | null>(null);
@@ -143,9 +144,13 @@ export function SettingsModal({
               />
               <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-sky-600" aria-hidden="true" />
               <div className="flex-1">
-                <div className="font-medium text-slate-900">系统钥匙串</div>
+                <div className="font-medium text-slate-900">
+                  {isWindows ? "Windows 凭据管理器" : "系统钥匙串"}
+                </div>
                 <div className="mt-0.5 text-[11px] text-slate-500">
-                  由系统钥匙串加密托管，仅在查看或复制单条密钥时按需读取。
+                  {isWindows
+                    ? "由 Windows 凭据管理器加密托管，仅在查看或复制单条密钥时按需读取。"
+                    : "由系统钥匙串加密托管，仅在查看或复制单条密钥时按需读取。"}
                 </div>
                 {storageMode === "keychain" && systemStatus?.platform === "macos" && (
                   <label className="mt-2 inline-flex items-center gap-1.5 text-[11px] text-slate-700">
@@ -199,7 +204,11 @@ export function SettingsModal({
                 type="text"
                 value={customFnoxPath}
                 onChange={(e) => setCustomFnoxPath(e.target.value)}
-                placeholder="/opt/homebrew/bin/fnox"
+                placeholder={
+                  isWindows
+                    ? "C:\\Users\\<用户名>\\.cargo\\bin\\fnox.exe"
+                    : "/opt/homebrew/bin/fnox"
+                }
                 autoCorrect="off"
                 autoCapitalize="none"
                 spellCheck={false}

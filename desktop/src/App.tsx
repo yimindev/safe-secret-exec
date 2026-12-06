@@ -19,8 +19,6 @@ import type {
 const DEFAULT_PREFS: AppPreferences = {
   projects: [],
   customFnoxPath: null,
-  revealTimeoutSecs: 15,
-  clipboardClearSecs: 30,
 };
 
 export function App() {
@@ -97,7 +95,10 @@ export function App() {
       if (!dir) return;
       const updated = await api.addProject(dir);
       setPrefs(updated);
-      setScope({ kind: "project", path: dir });
+      const matched =
+        updated.projects.find((p) => p.path === dir) ??
+        updated.projects[updated.projects.length - 1];
+      setScope({ kind: "project", path: matched?.path ?? dir });
       setProfile("default");
       setViewMode("secrets");
     } catch (error) {
@@ -136,6 +137,7 @@ export function App() {
     await Promise.all([loadBootstrap(), loadScopeData(scope, profile)]);
   };
 
+  const isWindows = systemStatus?.platform === "windows";
   const needsOnboarding =
     systemStatus !== null &&
     (!systemStatus.globalConfigExists || !systemStatus.defaultStorageMode);
@@ -160,6 +162,7 @@ export function App() {
           viewMode={viewMode}
           overview={overview}
           profile={profile}
+          platform={systemStatus?.platform}
           onChangeProfile={setProfile}
           onRefresh={() => void refreshCurrent()}
           loading={loading}
@@ -176,7 +179,16 @@ export function App() {
                 <div>
                   <div className="font-semibold">未检测到 fnox</div>
                   <p className="mt-0.5 opacity-90">
-                    请先运行 <code className="font-mono">brew install fnox</code>，或在设置中指定路径。
+                    {isWindows ? (
+                      <>
+                        请先运行 <code className="font-mono">winget install jdx.fnox</code> 或{" "}
+                        <code className="font-mono">scoop install fnox</code>，或在设置中指定路径。
+                      </>
+                    ) : (
+                      <>
+                        请先运行 <code className="font-mono">brew install fnox</code>，或在设置中指定路径。
+                      </>
+                    )}
                   </p>
                 </div>
               </div>
@@ -233,10 +245,10 @@ export function App() {
                 <button
                   type="button"
                   disabled={settingUp}
-                  onClick={() => void handleQuickSetup("keychain", true)}
+                  onClick={() => void handleQuickSetup("keychain", systemStatus?.platform === "macos")}
                   className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs text-slate-600 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
                 >
-                  或改用系统钥匙串保存
+                  {isWindows ? "或改用 Windows 凭据管理器保存" : "或改用系统钥匙串保存"}
                 </button>
               </div>
             </div>

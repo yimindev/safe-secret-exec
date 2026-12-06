@@ -6,6 +6,7 @@ interface TopBarProps {
   viewMode: ViewMode;
   overview: ScopeOverview | null;
   profile: string;
+  platform?: string;
   onChangeProfile: (profile: string) => void;
   onRefresh: () => void;
   loading: boolean;
@@ -16,36 +17,40 @@ export function TopBar({
   viewMode,
   overview,
   profile,
+  platform,
   onChangeProfile,
   onRefresh,
   loading,
 }: TopBarProps) {
+  const isMac = platform ? platform === "macos" : navigator.userAgent.includes("Mac");
+  const dragProps = isMac ? { "data-tauri-drag-region": "" } : {};
+
   const scopeTitle =
     viewMode === "audit"
       ? "访问记录"
       : scope.kind === "global"
         ? "通用密钥"
-        : scope.path.split("/").filter(Boolean).pop() ?? scope.path;
+        : scope.path.split(/[\\/]/).filter(Boolean).pop() ?? scope.path;
 
   const profiles = overview?.profiles ?? [];
   const showProfileSwitcher = viewMode === "secrets" && profiles.length > 1;
 
   return (
     <header
-      data-tauri-drag-region
+      {...dragProps}
       className="border-b border-slate-200/80 bg-white px-5 pb-3 pt-3.5"
     >
-      <div data-tauri-drag-region className="flex items-center justify-between gap-3">
-        <div data-tauri-drag-region className="min-w-0">
+      <div {...dragProps} className="flex items-center justify-between gap-3">
+        <div {...dragProps} className="min-w-0">
           <h1
-            data-tauri-drag-region
+            {...dragProps}
             className="truncate text-base font-semibold text-slate-900"
           >
             {scopeTitle}
           </h1>
           {viewMode === "secrets" && (
             <p
-              data-tauri-drag-region
+              {...dragProps}
               className="mt-0.5 truncate text-xs text-slate-500"
             >
               {scope.kind === "global" ? "在所有项目中默认可用" : scope.path}
@@ -53,7 +58,7 @@ export function TopBar({
           )}
           {viewMode === "audit" && (
             <p
-              data-tauri-drag-region
+              {...dragProps}
               className="mt-0.5 truncate text-xs text-slate-500"
             >
               仅记录密钥被读取的时间与来源，绝不记录密钥值

@@ -32,13 +32,20 @@ export function Sidebar({
   onOpenSettings,
 }: SidebarProps) {
   const isGlobal = scope.kind === "global";
+  const isMac = systemStatus
+    ? systemStatus.platform === "macos"
+    : navigator.userAgent.includes("Mac");
 
   return (
     <aside className="flex h-full w-52 shrink-0 flex-col border-r border-slate-200/80 bg-slate-50">
       {/* macOS Overlay traffic lights space + drag handle */}
-      <div data-tauri-drag-region className="h-10 shrink-0" />
+      {isMac && <div data-tauri-drag-region className="h-10 shrink-0" />}
 
-      <div className="flex-1 overflow-y-auto overflow-x-hidden overscroll-none px-3 pb-4">
+      <div
+        className={`flex-1 overflow-y-auto overflow-x-hidden overscroll-none px-3 pb-4 ${
+          isMac ? "" : "pt-3"
+        }`}
+      >
         <nav aria-label="密钥空间">
           <div className="mb-2 flex items-center justify-between px-2">
             <span className="text-[11px] font-medium text-slate-500">密钥空间</span>

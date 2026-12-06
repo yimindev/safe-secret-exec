@@ -102,7 +102,6 @@ export function ImportEnvModal({
               选择文件
               <input
                 type="file"
-                accept=".env,.env.*,text/plain"
                 className="sr-only"
                 onChange={async (e) => {
                   const file = e.target.files?.[0];
@@ -142,7 +141,9 @@ export function ImportEnvModal({
             }`}
           />
           <p className="mt-1 text-[11px] text-slate-400">
-            支持直接拖入 .env 文件；macOS 选择框中按 ⌘ + Shift + . 可显示隐藏文件
+            {navigator.userAgent.includes("Mac")
+              ? "支持直接拖入 .env 文件；macOS 选择框中按 ⌘ + Shift + . 可显示隐藏文件"
+              : "支持直接拖入 .env 文件"}
           </p>
         </div>
 

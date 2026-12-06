@@ -5,6 +5,10 @@ import tailwindcss from "@tailwindcss/vite";
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   clearScreen: false,
+  build: {
+    target: ["es2022", "safari15", "edge110"],
+    sourcemap: false,
+  },
   server: {
     port: 1420,
     strictPort: true,

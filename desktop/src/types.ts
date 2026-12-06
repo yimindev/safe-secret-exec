@@ -15,8 +15,6 @@ export interface RegisteredProject {
 export interface AppPreferences {
   projects: RegisteredProject[];
   customFnoxPath: string | null;
-  revealTimeoutSecs: number;
-  clipboardClearSecs: number;
 }
 
 export interface SystemStatus {

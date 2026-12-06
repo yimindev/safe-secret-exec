@@ -197,8 +197,8 @@ export function SecretsView({
           <table className="w-full table-fixed border-collapse text-left text-xs">
             <caption className="sr-only">密钥列表</caption>
             <colgroup>
-              <col className="w-[26%]" />
-              <col className="w-[32%]" />
+              <col className="w-[30%]" />
+              <col className="w-[28%]" />
               <col className="w-[22%]" />
               <col className="w-[164px]" />
             </colgroup>
@@ -220,15 +220,15 @@ export function SecretsView({
                 return (
                   <tr key={`${s.sourcePath}-${s.key}`} className="align-top hover:bg-slate-50/80">
                     <td className="px-3.5 py-2.5">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-start gap-1.5">
                         <span
                           title={s.key}
-                          className="truncate font-mono font-medium text-slate-900"
+                          className="min-w-0 max-h-16 overflow-y-auto break-all font-mono font-medium leading-relaxed text-slate-900 select-all"
                         >
                           {s.key}
                         </span>
                         {isInheritedGlobal && (
-                          <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                          <span className="mt-0.5 shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
                             通用
                           </span>
                         )}
