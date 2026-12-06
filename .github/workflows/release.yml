@@ -1,0 +1,82 @@
+name: Release Desktop App
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-tauri:
+    name: Build (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            rust_target: aarch64-apple-darwin
+            args: "--target aarch64-apple-darwin"
+          - platform: macos-latest
+            rust_target: x86_64-apple-darwin
+            args: "--target x86_64-apple-darwin"
+          - platform: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            args: ""
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+          cache-dependency-path: desktop/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "desktop/src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: pnpm --dir desktop install --frozen-lockfile
+
+      - name: Typecheck frontend
+        run: pnpm --dir desktop run typecheck
+
+      - name: Build and upload Tauri bundles
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: desktop
+          tagName: v__VERSION__
+          releaseName: "fnox UI v__VERSION__"
+          releaseBody: |
+            ### Downloads
+
+            - **macOS (Apple Silicon / Intel)**: Download the `.dmg` installer matching your Mac (`aarch64` for M1–M4, `x64` for Intel).
+              > If macOS Gatekeeper reports that the unsigned app cannot be verified after moving to Applications, run:
+              > ```bash
+              > xattr -cr "/Applications/fnox UI.app"
+              > ```
+            - **Windows (x64)**: Download and run the `.exe` NSIS installer (Chinese / English).
+
+            ### Prerequisite (`fnox` CLI)
+            `fnox UI` is a thin desktop wrapper around [`fnox`](https://fnox.jdx.dev):
+            - **macOS**: `brew install fnox`
+            - **Windows**: `winget install jdx.fnox` or `scoop install fnox`
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}
