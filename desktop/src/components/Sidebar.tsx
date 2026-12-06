@@ -4,7 +4,6 @@ import {
   Globe,
   ScrollText,
   Settings,
-  ShieldCheck,
   Trash2,
 } from "lucide-react";
 import type { RegisteredProject, ScopeTarget, SystemStatus, ViewMode } from "../types";
@@ -36,19 +35,10 @@ export function Sidebar({
 
   return (
     <aside className="flex h-full w-52 shrink-0 flex-col border-r border-slate-200/80 bg-slate-50">
-      <div className="flex items-center gap-2.5 border-b border-slate-200/80 px-4 py-3.5">
-        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600 ring-1 ring-emerald-200">
-          <ShieldCheck className="h-4.5 w-4.5" aria-hidden="true" />
-        </div>
-        <div className="min-w-0">
-          <div className="truncate text-sm font-semibold tracking-tight text-slate-900">
-            fnox UI
-          </div>
-          <div className="text-[11px] text-slate-500">本地密钥维护</div>
-        </div>
-      </div>
+      {/* macOS Overlay traffic lights space + drag handle */}
+      <div data-tauri-drag-region className="h-10 shrink-0" />
 
-      <div className="flex-1 overflow-y-auto overflow-x-hidden overscroll-none px-3 py-4">
+      <div className="flex-1 overflow-y-auto overflow-x-hidden overscroll-none px-3 pb-4">
         <nav aria-label="密钥空间">
           <div className="mb-2 flex items-center justify-between px-2">
             <span className="text-[11px] font-medium text-slate-500">密钥空间</span>

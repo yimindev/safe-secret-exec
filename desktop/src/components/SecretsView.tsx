@@ -194,8 +194,14 @@ export function SecretsView({
         </div>
       ) : (
         <div className="overflow-x-auto overscroll-x-none rounded-xl border border-slate-200 bg-white shadow-xs">
-          <table className="w-full border-collapse text-left text-xs">
+          <table className="w-full table-fixed border-collapse text-left text-xs">
             <caption className="sr-only">密钥列表</caption>
+            <colgroup>
+              <col className="w-[26%]" />
+              <col className="w-[32%]" />
+              <col className="w-[22%]" />
+              <col className="w-[164px]" />
+            </colgroup>
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-medium text-slate-500">
                 <th scope="col" className="px-3.5 py-2.5">名称</th>
@@ -212,20 +218,25 @@ export function SecretsView({
                 const isCopied = copiedKey === s.key;
                 const isInheritedGlobal = scope.kind === "project" && s.sourceKind === "global";
                 return (
-                  <tr key={`${s.sourcePath}-${s.key}`} className="hover:bg-slate-50/80">
+                  <tr key={`${s.sourcePath}-${s.key}`} className="align-top hover:bg-slate-50/80">
                     <td className="px-3.5 py-2.5">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-medium text-slate-900">{s.key}</span>
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          title={s.key}
+                          className="truncate font-mono font-medium text-slate-900"
+                        >
+                          {s.key}
+                        </span>
                         {isInheritedGlobal && (
-                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                          <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
                             通用
                           </span>
                         )}
                       </div>
                     </td>
-                    <td className="max-w-[200px] px-3.5 py-2.5">
+                    <td className="px-3.5 py-2.5">
                       {isRevealed ? (
-                        <code className="inline-block max-w-full truncate rounded bg-slate-100 px-2 py-0.5 font-mono text-slate-900 select-all">
+                        <code className="block max-h-28 overflow-y-auto break-all whitespace-pre-wrap rounded bg-slate-100 px-2 py-1 font-mono text-[11px] leading-relaxed text-slate-900 select-all">
                           {value}
                         </code>
                       ) : (
@@ -237,19 +248,19 @@ export function SecretsView({
                         </span>
                       )}
                     </td>
-                    <td className="max-w-[180px] px-3.5 py-2.5">
-                      <span className="line-clamp-1 text-slate-600">
+                    <td className="px-3.5 py-2.5">
+                      <span className="line-clamp-2 break-words text-slate-600">
                         {s.description ?? <span className="text-slate-300">—</span>}
                       </span>
                     </td>
                     <td className="px-3.5 py-2.5">
-                      <div className="flex items-center justify-end gap-1">
+                      <div className="flex items-center justify-end gap-0.5 whitespace-nowrap">
                         <button
                           type="button"
                           disabled={isBusy}
                           onClick={() => void handleRevealToggle(s)}
                           aria-label={isRevealed ? `隐藏 ${s.key}` : `查看 ${s.key}`}
-                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+                          className="inline-flex w-[50px] items-center justify-center gap-1 rounded-md py-1 text-[11px] text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
                         >
                           {isRevealed ? (
                             <>
@@ -268,7 +279,7 @@ export function SecretsView({
                           disabled={isBusy}
                           onClick={() => void handleCopy(s)}
                           aria-label={`复制 ${s.key}`}
-                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+                          className="inline-flex w-[56px] items-center justify-center gap-1 rounded-md py-1 text-[11px] text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
                         >
                           {isCopied ? (
                             <>
@@ -289,7 +300,7 @@ export function SecretsView({
                             setSecretModalOpen(true);
                           }}
                           aria-label={`编辑 ${s.key}`}
-                          className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                          className="rounded-md p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
                         >
                           <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
@@ -297,7 +308,7 @@ export function SecretsView({
                           type="button"
                           onClick={() => setConfirmDelete(s)}
                           aria-label={`删除 ${s.key}`}
-                          className="rounded-md p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                          className="rounded-md p-1 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
                         >
                           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>

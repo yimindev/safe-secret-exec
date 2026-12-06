@@ -31,17 +31,31 @@ export function TopBar({
   const showProfileSwitcher = viewMode === "secrets" && profiles.length > 1;
 
   return (
-    <header className="border-b border-slate-200/80 bg-white px-5 py-3">
-      <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="truncate text-base font-semibold text-slate-900">{scopeTitle}</h1>
+    <header
+      data-tauri-drag-region
+      className="border-b border-slate-200/80 bg-white px-5 pb-3 pt-3.5"
+    >
+      <div data-tauri-drag-region className="flex items-center justify-between gap-3">
+        <div data-tauri-drag-region className="min-w-0">
+          <h1
+            data-tauri-drag-region
+            className="truncate text-base font-semibold text-slate-900"
+          >
+            {scopeTitle}
+          </h1>
           {viewMode === "secrets" && (
-            <p className="mt-0.5 truncate text-xs text-slate-500">
+            <p
+              data-tauri-drag-region
+              className="mt-0.5 truncate text-xs text-slate-500"
+            >
               {scope.kind === "global" ? "在所有项目中默认可用" : scope.path}
             </p>
           )}
           {viewMode === "audit" && (
-            <p className="mt-0.5 truncate text-xs text-slate-500">
+            <p
+              data-tauri-drag-region
+              className="mt-0.5 truncate text-xs text-slate-500"
+            >
               仅记录密钥被读取的时间与来源，绝不记录密钥值
             </p>
           )}

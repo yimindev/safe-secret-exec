@@ -131,7 +131,7 @@ export function ImportEnvModal({
               const text = await file.text();
               await handlePreview(text);
             }}
-            placeholder={"OPENAI_API_KEY=sk-...\nDATABASE_URL=postgres://..."}
+            placeholder={"OPENAI_API_KEY=sk-...\nGITHUB_TOKEN=ghp_..."}
             autoCorrect="off"
             autoCapitalize="none"
             spellCheck={false}

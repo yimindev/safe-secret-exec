@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Dices, Eye, EyeOff } from "lucide-react";
+import { Eye, EyeOff } from "lucide-react";
 import type {
   ProviderInfo,
   ScopeTarget,
@@ -25,17 +25,6 @@ interface SecretModalProps {
     ifMissing: string | null,
     url: string | null,
   ) => Promise<void>;
-}
-
-function generateLocalPassword(length = 32): string {
-  const charset = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*_-+=";
-  const bytes = new Uint32Array(length);
-  crypto.getRandomValues(bytes);
-  let out = "";
-  for (let i = 0; i < length; i++) {
-    out += charset[bytes[i] % charset.length];
-  }
-  return out;
 }
 
 export function SecretModal({
@@ -114,7 +103,7 @@ export function SecretModal({
         );
       } else {
         if (!value) {
-          throw new Error("请输入密钥值，或点击随机生成。");
+          throw new Error("请输入密钥值。");
         }
         await onSaveValue({
           scope,
@@ -158,7 +147,7 @@ export function SecretModal({
             autoFocus={!isEdit}
             value={key}
             onChange={(e) => setKey(e.target.value)}
-            placeholder="例如 OPENAI_API_KEY 或 DATABASE_URL"
+            placeholder="例如 OPENAI_API_KEY 或 GITHUB_TOKEN"
             autoCorrect="off"
             autoCapitalize="none"
             spellCheck={false}
@@ -166,24 +155,11 @@ export function SecretModal({
           />
         </div>
 
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between">
-            <label htmlFor="secret-value" className="text-xs font-medium text-slate-700">
-              值 {!isEdit && <span className="text-rose-500">*</span>}
-            </label>
-            <button
-              type="button"
-              onClick={() => {
-                setValue(generateLocalPassword(32));
-                setShowVal(true);
-              }}
-              className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-50"
-            >
-              <Dices className="h-3.5 w-3.5" aria-hidden="true" />
-              随机生成
-            </button>
-          </div>
-          <div className="relative">
+        <div>
+          <label htmlFor="secret-value" className="block text-xs font-medium text-slate-700">
+            值 {!isEdit && <span className="text-rose-500">*</span>}
+          </label>
+          <div className="relative mt-1.5">
             <input
               id="secret-value"
               type={showVal ? "text" : "password"}
