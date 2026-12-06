@@ -1,0 +1,765 @@
+use crate::models::{AuditConfig, GeneratedAgeIdentity, ProviderInfo, SecretMetadata};
+use bech32::{Bech32, Hrp};
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+use toml_edit::{Array, DocumentMut, Item, Table, Value};
+use x25519_dalek::{PublicKey, StaticSecret};
+use zeroize::Zeroizing;
+
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
+
+#[derive(Debug, Default)]
+pub struct ParsedConfig {
+    pub default_provider: Option<String>,
+    pub providers: Vec<ProviderInfo>,
+    pub secrets: Vec<SecretMetadata>,
+    pub audit_enabled: Option<bool>,
+    pub audit_path: Option<String>,
+}
+
+/// Atomically writes `content` to `path` using a same-directory temp file,
+/// preserving restrictive permissions (0600 on Unix for new files).
+pub fn atomic_write_file(path: &Path, content: &str) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("Invalid config path without parent: {}", path.display()))?;
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
+
+    let existing_perms = fs::metadata(path).ok().map(|m| m.permissions());
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.toml");
+    let tmp_path = parent.join(format!(".{file_name}.tmp.{pid}.{nanos}"));
+
+    let write_res = (|| -> Result<(), String> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+
+        let mut file = opts
+            .open(&tmp_path)
+            .map_err(|e| format!("Failed to create temp file {}: {e}", tmp_path.display()))?;
+        file.write_all(content.as_bytes())
+            .map_err(|e| format!("Failed to write temp file: {e}"))?;
+        file.sync_all()
+            .map_err(|e| format!("Failed to sync temp file: {e}"))?;
+        drop(file);
+
+        if let Some(perms) = existing_perms {
+            let _ = fs::set_permissions(&tmp_path, perms);
+        }
+        fs::rename(&tmp_path, path)
+            .map_err(|e| format!("Failed to replace {}: {e}", path.display()))?;
+        Ok(())
+    })();
+
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_res
+}
+
+pub fn ensure_config_file_exists(path: &Path) -> Result<(), String> {
+    if path.exists() {
+        return Ok(());
+    }
+    atomic_write_file(path, "")
+}
+
+fn load_or_create_doc(path: &Path) -> Result<DocumentMut, String> {
+    if !path.exists() {
+        return Ok(DocumentMut::new());
+    }
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+    raw.parse::<DocumentMut>()
+        .map_err(|e| format!("Failed to parse TOML {}: {e}", path.display()))
+}
+
+fn item_as_table(item: &Item) -> Option<&Table> {
+    match item {
+        Item::Table(t) => Some(t),
+        _ => None,
+    }
+}
+
+fn value_to_string(val: &Value) -> Option<String> {
+    match val {
+        Value::String(s) => Some(s.value().clone()),
+        Value::Integer(i) => Some(i.value().to_string()),
+        Value::Boolean(b) => Some(b.value().to_string()),
+        Value::Float(f) => Some(f.value().to_string()),
+        Value::Array(arr) => {
+            let parts: Vec<String> = arr.iter().filter_map(value_to_string).collect();
+            Some(parts.join(", "))
+        }
+        _ => None,
+    }
+}
+
+fn item_field_str(table_like: &Item, key: &str) -> Option<String> {
+    match table_like {
+        Item::Table(t) => t.get(key).and_then(|v| v.as_value()).and_then(value_to_string),
+        Item::Value(Value::InlineTable(it)) => it.get(key).and_then(value_to_string),
+        _ => None,
+    }
+}
+
+fn item_field_bool(table_like: &Item, key: &str) -> Option<bool> {
+    match table_like {
+        Item::Table(t) => t.get(key).and_then(|v| v.as_bool()),
+        Item::Value(Value::InlineTable(it)) => it.get(key).and_then(|v| v.as_bool()),
+        _ => None,
+    }
+}
+
+fn collect_table_fields(item: &Item) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    match item {
+        Item::Table(t) => {
+            for (k, v) in t.iter() {
+                if let Some(val) = v.as_value().and_then(value_to_string) {
+                    map.insert(k.to_string(), val);
+                }
+            }
+        }
+        Item::Value(Value::InlineTable(it)) => {
+            for (k, v) in it.iter() {
+                if let Some(val) = value_to_string(v) {
+                    map.insert(k.to_string(), val);
+                }
+            }
+        }
+        _ => {}
+    }
+    map
+}
+
+fn parse_providers_table(
+    providers_item: &Item,
+    default_provider: Option<&str>,
+    source_path: &str,
+    source_kind: &str,
+    out: &mut Vec<ProviderInfo>,
+) {
+    let Some(table) = item_as_table(providers_item) else {
+        return;
+    };
+    for (name, item) in table.iter() {
+        let mut fields = collect_table_fields(item);
+        let provider_type = fields
+            .remove("type")
+            .unwrap_or_else(|| "unknown".to_string());
+        let touch_id = fields
+            .get("touch_id")
+            .map(|v| v == "true")
+            .unwrap_or(false);
+        out.push(ProviderInfo {
+            name: name.to_string(),
+            provider_type,
+            is_default: default_provider == Some(name),
+            source_path: source_path.to_string(),
+            source_kind: source_kind.to_string(),
+            fields,
+            touch_id,
+        });
+    }
+}
+
+fn parse_secrets_table(
+    secrets_item: &Item,
+    source_path: &str,
+    source_kind: &str,
+    out: &mut Vec<SecretMetadata>,
+) {
+    let Some(table) = item_as_table(secrets_item) else {
+        return;
+    };
+    for (key, item) in table.iter() {
+        // NEVER expose `value` ciphertext/raw value in metadata view.
+        let provider = item_field_str(item, "provider");
+        let description = item_field_str(item, "description");
+        let if_missing = item_field_str(item, "if_missing");
+        let default_value = item_field_str(item, "default");
+        let url = item_field_str(item, "url");
+        let as_file = item_field_bool(item, "as_file").unwrap_or(false);
+        let env_injectable = item_field_bool(item, "env").unwrap_or(true);
+        out.push(SecretMetadata {
+            key: key.to_string(),
+            provider,
+            description,
+            if_missing,
+            default_value,
+            url,
+            as_file,
+            env_injectable,
+            source_path: source_path.to_string(),
+            source_kind: source_kind.to_string(),
+        });
+    }
+}
+
+pub fn inspect_config_file(
+    path: &Path,
+    source_kind: &str,
+    profile: &str,
+) -> Result<ParsedConfig, String> {
+    if !path.exists() {
+        return Ok(ParsedConfig::default());
+    }
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+    let doc = raw
+        .parse::<DocumentMut>()
+        .map_err(|e| format!("Failed to parse {}: {e}", path.display()))?;
+
+    let source_path = path.to_string_lossy().to_string();
+    let mut parsed = ParsedConfig::default();
+
+    let top_default = doc
+        .get("default_provider")
+        .and_then(|v| v.as_str())
+        .map(ToOwned::to_owned);
+    parsed.default_provider = top_default.clone();
+
+    if let Some(providers_item) = doc.get("providers") {
+        parse_providers_table(
+            providers_item,
+            top_default.as_deref(),
+            &source_path,
+            source_kind,
+            &mut parsed.providers,
+        );
+    }
+
+    if let Some(secrets_item) = doc.get("secrets") {
+        parse_secrets_table(secrets_item, &source_path, source_kind, &mut parsed.secrets);
+    }
+
+    if let Some(profiles_table) = doc.get("profiles").and_then(item_as_table) {
+        if let Some(p_table) = profiles_table.get(profile).and_then(item_as_table) {
+            let prof_default = p_table
+                .get("default_provider")
+                .and_then(|v| v.as_str())
+                .map(ToOwned::to_owned)
+                .or_else(|| parsed.default_provider.clone());
+            if prof_default.is_some() {
+                parsed.default_provider = prof_default.clone();
+            }
+            if let Some(p_providers) = p_table.get("providers") {
+                parse_providers_table(
+                    p_providers,
+                    prof_default.as_deref(),
+                    &source_path,
+                    source_kind,
+                    &mut parsed.providers,
+                );
+            }
+            if let Some(p_secrets) = p_table.get("secrets") {
+                parse_secrets_table(p_secrets, &source_path, source_kind, &mut parsed.secrets);
+            }
+        }
+    }
+
+    if let Some(audit_table) = doc.get("audit").and_then(item_as_table) {
+        parsed.audit_enabled = audit_table.get("enabled").and_then(|i| i.as_bool());
+        parsed.audit_path = audit_table
+            .get("path")
+            .and_then(|i| i.as_str())
+            .map(ToOwned::to_owned);
+    }
+
+    Ok(parsed)
+}
+
+fn ensure_subtable<'a>(root: &'a mut Table, key: &str) -> &'a mut Table {
+    if !root.contains_key(key) || !root[key].is_table() {
+        let mut t = Table::new();
+        t.set_implicit(true);
+        root[key] = Item::Table(t);
+    }
+    root[key]
+        .as_table_mut()
+        .expect("ensured subtable is a Table")
+}
+
+fn set_top_level_key(doc: &mut DocumentMut, key: &str, value: Value) {
+    doc[key] = Item::Value(value);
+}
+
+fn write_provider_fields(
+    entry: &mut Table,
+    provider_type: &str,
+    fields: &BTreeMap<String, String>,
+) {
+    entry.clear();
+    entry["type"] = toml_edit::value(provider_type);
+    for (k, v) in fields {
+        let val_trimmed = v.trim();
+        if val_trimmed.is_empty() {
+            continue;
+        }
+        if k == "touch_id" {
+            entry[k] = toml_edit::value(val_trimmed == "true");
+        } else if k == "recipients" {
+            let mut arr = Array::new();
+            for item in val_trimmed
+                .split([',', '\n'])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                arr.push(item);
+            }
+            entry[k] = Item::Value(Value::Array(arr));
+        } else {
+            entry[k] = toml_edit::value(val_trimmed);
+        }
+    }
+}
+
+#[cfg(test)]
+pub fn upsert_provider(
+    path: &Path,
+    profile: &str,
+    name: &str,
+    provider_type: &str,
+    fields: &BTreeMap<String, String>,
+    set_default: bool,
+) -> Result<(), String> {
+    if name.trim().is_empty() {
+        return Err("Provider name cannot be empty.".into());
+    }
+    let mut doc = load_or_create_doc(path)?;
+
+    if profile == "default" || profile.is_empty() {
+        if set_default {
+            set_top_level_key(&mut doc, "default_provider", Value::from(name));
+        }
+        let providers = ensure_subtable(doc.as_table_mut(), "providers");
+        let entry = ensure_subtable(providers, name);
+        write_provider_fields(entry, provider_type, fields);
+    } else {
+        let profiles = ensure_subtable(doc.as_table_mut(), "profiles");
+        let prof_table = ensure_subtable(profiles, profile);
+        if set_default {
+            prof_table["default_provider"] = toml_edit::value(name);
+        }
+        let providers = ensure_subtable(prof_table, "providers");
+        let entry = ensure_subtable(providers, name);
+        write_provider_fields(entry, provider_type, fields);
+    }
+
+    atomic_write_file(path, &doc.to_string())
+}
+
+pub fn remove_provider(path: &Path, profile: &str, name: &str) -> Result<(), String> {
+    if !path.exists() {
+        return Err(format!("Config file does not exist: {}", path.display()));
+    }
+    let mut doc = load_or_create_doc(path)?;
+    if profile == "default" || profile.is_empty() {
+        if let Some(providers) = doc.get_mut("providers").and_then(|i| i.as_table_mut()) {
+            providers.remove(name);
+        }
+        if doc.get("default_provider").and_then(|v| v.as_str()) == Some(name) {
+            let leading_comment = doc
+                .key("default_provider")
+                .and_then(|k| k.leaf_decor().prefix())
+                .and_then(|raw| raw.as_str())
+                .unwrap_or("")
+                .to_string();
+            doc.remove("default_provider");
+            if !leading_comment.is_empty() {
+                let existing = doc
+                    .decor()
+                    .prefix()
+                    .and_then(|r| r.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                doc.decor_mut()
+                    .set_prefix(format!("{existing}{leading_comment}"));
+            }
+        }
+    } else if let Some(prof) = doc
+        .get_mut("profiles")
+        .and_then(|i| i.as_table_mut())
+        .and_then(|t| t.get_mut(profile))
+        .and_then(|i| i.as_table_mut())
+    {
+        if let Some(providers) = prof.get_mut("providers").and_then(|i| i.as_table_mut()) {
+            providers.remove(name);
+        }
+        if prof.get("default_provider").and_then(|v| v.as_str()) == Some(name) {
+            prof.remove("default_provider");
+        }
+    }
+    atomic_write_file(path, &doc.to_string())
+}
+
+/// Pure-Rust classic X25519 `age.txt` identity generation & inspection.
+/// Zero external `age-keygen` CLI dependency; compatible with `fnox 1.51.0`.
+pub fn generate_age_identity(config_dir: &Path) -> Result<GeneratedAgeIdentity, String> {
+    fs::create_dir_all(config_dir)
+        .map_err(|e| format!("Failed to create {}: {e}", config_dir.display()))?;
+    let key_file = config_dir.join("age.txt");
+
+    if key_file.exists() {
+        let raw = fs::read_to_string(&key_file)
+            .map_err(|e| format!("Failed to read {}: {e}", key_file.display()))?;
+        for line in raw.lines().map(str::trim) {
+            if let Some(rest) = line.strip_prefix("# public key:") {
+                let candidate = rest.trim();
+                if candidate.starts_with("age1pq1") {
+                    return Err(
+                        "Existing age.txt uses post-quantum key (age1pq1...), which fnox 1.51.0 cannot parse yet."
+                            .into(),
+                    );
+                }
+                if candidate.starts_with("age1") {
+                    return Ok(GeneratedAgeIdentity {
+                        key_file: key_file.to_string_lossy().to_string(),
+                        public_recipient: candidate.to_string(),
+                    });
+                }
+            }
+        }
+        // Fallback: derive public recipient from AGE-SECRET-KEY-1... line
+        for line in raw.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if line.starts_with("AGE-SECRET-KEY-PQ-") {
+                return Err(
+                    "Existing age.txt uses post-quantum key (AGE-SECRET-KEY-PQ-), which fnox 1.51.0 cannot parse yet."
+                        .into(),
+                );
+            }
+            if line.starts_with("AGE-SECRET-KEY-1") {
+                let (_hrp, bytes) = bech32::decode(line)
+                    .map_err(|e| format!("Failed to decode age secret key: {e}"))?;
+                let raw_arr: [u8; 32] = bytes
+                    .try_into()
+                    .map_err(|_| "Invalid X25519 age secret key length".to_string())?;
+                let secret = StaticSecret::from(raw_arr);
+                let public = PublicKey::from(&secret);
+                let pub_hrp = Hrp::parse("age").map_err(|e| e.to_string())?;
+                let public_recipient = bech32::encode::<Bech32>(pub_hrp, public.as_bytes())
+                    .map_err(|e| format!("Failed to encode age public key: {e}"))?;
+                return Ok(GeneratedAgeIdentity {
+                    key_file: key_file.to_string_lossy().to_string(),
+                    public_recipient,
+                });
+            }
+        }
+        return Err(format!(
+            "No valid X25519 age key found in {}",
+            key_file.display()
+        ));
+    }
+
+    let mut raw_bytes = Zeroizing::new([0u8; 32]);
+    getrandom::fill(raw_bytes.as_mut())
+        .map_err(|e| format!("Failed to generate OS entropy for age key: {e}"))?;
+    let secret = StaticSecret::from(*raw_bytes);
+    let public = PublicKey::from(&secret);
+
+    let sec_hrp = Hrp::parse("age-secret-key-").map_err(|e| e.to_string())?;
+    let pub_hrp = Hrp::parse("age").map_err(|e| e.to_string())?;
+
+    let secret_str = Zeroizing::new(
+        bech32::encode::<Bech32>(sec_hrp, secret.as_bytes())
+            .map_err(|e| format!("Failed to encode age secret key: {e}"))?
+            .to_uppercase(),
+    );
+    let public_recipient = bech32::encode::<Bech32>(pub_hrp, public.as_bytes())
+        .map_err(|e| format!("Failed to encode age public key: {e}"))?;
+
+    let content = Zeroizing::new(format!(
+        "# public key: {public_recipient}\n{}\n",
+        secret_str.as_str()
+    ));
+    atomic_write_file(&key_file, &content)?;
+
+    Ok(GeneratedAgeIdentity {
+        key_file: key_file.to_string_lossy().to_string(),
+        public_recipient,
+    })
+}
+
+/// Initializes or updates the global fnox baseline (`config.toml`) with zero-jargon defaults:
+/// - Default local encrypted file (`age`, pure-Rust X25519 keygen) OR `keychain` (optional Touch ID)
+/// - Secure-by-default `[mcp]` (if absent: `tools = ["exec"]`, `redact_output = true`, omitting `get_secret`)
+/// - `[audit]` enabled (if absent)
+pub fn quick_setup_global(
+    config_dir: &Path,
+    storage_mode: &str,
+    touch_id: bool,
+) -> Result<String, String> {
+    fs::create_dir_all(config_dir)
+        .map_err(|e| format!("Failed to create {}: {e}", config_dir.display()))?;
+    let global_config = config_dir.join("config.toml");
+    let mut doc = load_or_create_doc(&global_config)?;
+
+    match storage_mode {
+        "age" => {
+            let identity = generate_age_identity(config_dir)?;
+            set_top_level_key(&mut doc, "default_provider", Value::from("age"));
+            let providers = ensure_subtable(doc.as_table_mut(), "providers");
+            let entry = ensure_subtable(providers, "age");
+            let mut fields = BTreeMap::new();
+            fields.insert("recipients".into(), identity.public_recipient);
+            write_provider_fields(entry, "age", &fields);
+        }
+        "keychain" => {
+            set_top_level_key(&mut doc, "default_provider", Value::from("keychain"));
+            let providers = ensure_subtable(doc.as_table_mut(), "providers");
+            let entry = ensure_subtable(providers, "keychain");
+            let mut fields = BTreeMap::new();
+            fields.insert("service".into(), "fnox".into());
+            if touch_id {
+                fields.insert("touch_id".into(), "true".into());
+            }
+            write_provider_fields(entry, "keychain", &fields);
+        }
+        other => {
+            return Err(format!("Unsupported default storage mode: {other}"));
+        }
+    }
+
+    if !doc.contains_key("mcp") {
+        let mcp = ensure_subtable(doc.as_table_mut(), "mcp");
+        mcp.set_implicit(false);
+        let mut tools = Array::new();
+        tools.push("exec");
+        mcp["tools"] = Item::Value(Value::Array(tools));
+        mcp["redact_output"] = toml_edit::value(true);
+        mcp["exec_timeout_secs"] = toml_edit::value(300i64);
+    }
+
+    if !doc.contains_key("audit") {
+        let audit = ensure_subtable(doc.as_table_mut(), "audit");
+        audit.set_implicit(false);
+        audit["enabled"] = toml_edit::value(true);
+    }
+
+    atomic_write_file(&global_config, &doc.to_string())?;
+    Ok(global_config.to_string_lossy().to_string())
+}
+
+pub fn save_audit_config(
+    global_config_path: &Path,
+    enabled: bool,
+    custom_path: Option<String>,
+) -> Result<AuditConfig, String> {
+    let mut doc = load_or_create_doc(global_config_path)?;
+    let audit = ensure_subtable(doc.as_table_mut(), "audit");
+    audit.set_implicit(false);
+    audit["enabled"] = toml_edit::value(enabled);
+
+    let cleaned_path = custom_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
+    match &cleaned_path {
+        Some(p) => {
+            audit["path"] = toml_edit::value(p.as_str());
+        }
+        None => {
+            audit.remove("path");
+        }
+    }
+
+    atomic_write_file(global_config_path, &doc.to_string())?;
+    Ok(AuditConfig {
+        enabled,
+        custom_path: cleaned_path,
+        resolved_path: None,
+        global_config_path: global_config_path.to_string_lossy().to_string(),
+    })
+}
+
+pub fn update_secret_metadata(
+    path: &Path,
+    profile: &str,
+    key: &str,
+    description: Option<String>,
+    if_missing: Option<String>,
+    url: Option<String>,
+) -> Result<(), String> {
+    if !path.exists() {
+        return Err(format!("Config file not found: {}", path.display()));
+    }
+    let mut doc = load_or_create_doc(path)?;
+
+    let secrets_table = if profile == "default" || profile.is_empty() {
+        doc.get_mut("secrets").and_then(|i| i.as_table_mut())
+    } else {
+        doc.get_mut("profiles")
+            .and_then(|i| i.as_table_mut())
+            .and_then(|p| p.get_mut(profile))
+            .and_then(|i| i.as_table_mut())
+            .and_then(|p| p.get_mut("secrets"))
+            .and_then(|i| i.as_table_mut())
+    };
+
+    let secrets = secrets_table
+        .ok_or_else(|| format!("Secret '{key}' was not found in {}", path.display()))?;
+    let entry = secrets
+        .get_mut(key)
+        .ok_or_else(|| format!("Secret '{key}' was not found in {}", path.display()))?;
+
+    let apply_opt = |k: &str, val: Option<&str>, entry: &mut Item| match entry {
+        Item::Table(t) => {
+            if let Some(v) = val.map(str::trim).filter(|s| !s.is_empty()) {
+                t[k] = toml_edit::value(v);
+            } else {
+                t.remove(k);
+            }
+        }
+        Item::Value(Value::InlineTable(it)) => {
+            if let Some(v) = val.map(str::trim).filter(|s| !s.is_empty()) {
+                it.insert(k, Value::from(v));
+            } else {
+                it.remove(k);
+            }
+        }
+        _ => {}
+    };
+
+    apply_opt("description", description.as_deref(), entry);
+    apply_opt("if_missing", if_missing.as_deref(), entry);
+    apply_opt("url", url.as_deref(), entry);
+
+    atomic_write_file(path, &doc.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("safe_secret_exec_cfg_{label}_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn preserves_comments_and_order_with_toml_edit() {
+        let dir = temp_dir("comments");
+        let cfg = dir.join("fnox.toml");
+        let initial = r#"# Project header comment
+# Keep this intact!
+default_provider = "age"
+
+[providers.age]
+type = "age"
+recipients = ["age1example"]
+
+[secrets]
+# Important DB password
+DB_PASS = { provider = "age", value = "ciphertext_here", description = "old desc" }
+"#;
+        fs::write(&cfg, initial).unwrap();
+
+        let mut kc_fields = BTreeMap::new();
+        kc_fields.insert("service".into(), "fnox".into());
+        kc_fields.insert("touch_id".into(), "true".into());
+        upsert_provider(&cfg, "default", "kc", "keychain", &kc_fields, false).unwrap();
+
+        update_secret_metadata(
+            &cfg,
+            "default",
+            "DB_PASS",
+            Some("updated desc".into()),
+            Some("error".into()),
+            None,
+        )
+        .unwrap();
+
+        let after = fs::read_to_string(&cfg).unwrap();
+        assert!(after.contains("# Project header comment"));
+        assert!(after.contains("# Keep this intact!"));
+        assert!(after.contains("# Important DB password"));
+        assert!(after.contains("ciphertext_here"));
+        assert!(after.contains("updated desc"));
+        assert!(after.contains("[providers.kc]"));
+        assert!(after.contains("touch_id = true"));
+
+        let entries: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(entries, vec!["fnox.toml".to_string()]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_provider_preserves_other_entries() {
+        let dir = temp_dir("remove_prov");
+        let cfg = dir.join("config.toml");
+        fs::write(
+            &cfg,
+            "# Global\ndefault_provider = \"kc\"\n\n[providers.kc]\ntype = \"keychain\"\nservice = \"fnox\"\n\n[providers.plain]\ntype = \"plain\"\n",
+        )
+        .unwrap();
+
+        remove_provider(&cfg, "default", "kc").unwrap();
+        let after = fs::read_to_string(&cfg).unwrap();
+        assert!(after.contains("# Global"));
+        assert!(!after.contains("[providers.kc]"));
+        assert!(!after.contains("default_provider = \"kc\""));
+        assert!(after.contains("[providers.plain]"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quick_setup_writes_secure_defaults_and_x25519_age() {
+        let dir = temp_dir("quick_setup");
+        quick_setup_global(&dir, "age", false).unwrap();
+
+        let age_txt = fs::read_to_string(dir.join("age.txt")).unwrap();
+        assert!(age_txt.contains("# public key: age1"));
+        assert!(age_txt.contains("AGE-SECRET-KEY-1"));
+        assert!(!age_txt.contains("AGE-SECRET-KEY-PQ-"));
+
+        let cfg = fs::read_to_string(dir.join("config.toml")).unwrap();
+        assert!(cfg.contains("default_provider = \"age\""));
+        assert!(cfg.contains("[providers.age]"));
+        assert!(cfg.contains("[mcp]"));
+        assert!(!cfg.contains("get_secret"));
+        assert!(cfg.contains("redact_output = true"));
+        assert!(cfg.contains("[audit]"));
+        assert!(cfg.contains("enabled = true"));
+
+        // Idempotent switch to keychain preserves existing [mcp] and [audit]
+        quick_setup_global(&dir, "keychain", true).unwrap();
+        let cfg2 = fs::read_to_string(dir.join("config.toml")).unwrap();
+        assert!(cfg2.contains("default_provider = \"keychain\""));
+        assert!(cfg2.contains("touch_id = true"));
+        assert!(cfg2.contains("[providers.age]"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

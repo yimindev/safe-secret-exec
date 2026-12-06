@@ -1,0 +1,252 @@
+use crate::app_store::AppStore;
+use crate::config_editor;
+use crate::fnox_cli::FnoxRunner;
+use crate::models::{
+    AppPreferences, AuditConfig, AuditEntry, AuditQueryRequest, CheckReport, DotenvPreviewItem,
+    ImportDotenvRequest, ImportResult, ProviderInfo, ProviderTestResult, ScopeOverview,
+    ScopeTarget, SecretMetadata, SetSecretRequest, SystemStatus, TargetConfigFile,
+    UpdateSecretMetaRequest,
+};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use tauri::State;
+
+pub struct AppState {
+    pub store: Mutex<AppStore>,
+    pub runner: FnoxRunner,
+}
+
+fn custom_fnox(state: &State<'_, AppState>) -> Result<Option<String>, String> {
+    let guard = state
+        .store
+        .lock()
+        .map_err(|_| "Internal state lock poisoned".to_string())?;
+    Ok(guard.preferences().custom_fnox_path)
+}
+
+#[tauri::command]
+pub fn get_system_status(state: State<'_, AppState>) -> Result<SystemStatus, String> {
+    let custom = custom_fnox(&state)?;
+    Ok(state.runner.system_status(custom.as_deref()))
+}
+
+#[tauri::command]
+pub fn get_preferences(state: State<'_, AppState>) -> Result<AppPreferences, String> {
+    let guard = state
+        .store
+        .lock()
+        .map_err(|_| "Internal state lock poisoned".to_string())?;
+    Ok(guard.preferences())
+}
+
+#[tauri::command]
+pub fn update_preferences(
+    state: State<'_, AppState>,
+    preferences: AppPreferences,
+) -> Result<AppPreferences, String> {
+    let mut guard = state
+        .store
+        .lock()
+        .map_err(|_| "Internal state lock poisoned".to_string())?;
+    guard.update_preferences(preferences)
+}
+
+#[tauri::command]
+pub fn add_project(state: State<'_, AppState>, path: String) -> Result<AppPreferences, String> {
+    let mut guard = state
+        .store
+        .lock()
+        .map_err(|_| "Internal state lock poisoned".to_string())?;
+    guard.add_project(&path)
+}
+
+#[tauri::command]
+pub fn remove_project(state: State<'_, AppState>, path: String) -> Result<AppPreferences, String> {
+    let mut guard = state
+        .store
+        .lock()
+        .map_err(|_| "Internal state lock poisoned".to_string())?;
+    guard.remove_project(&path)
+}
+
+#[tauri::command]
+pub fn quick_setup_global(
+    state: State<'_, AppState>,
+    storage_mode: String,
+    touch_id: bool,
+) -> Result<String, String> {
+    config_editor::quick_setup_global(&state.runner.global_config_dir(), &storage_mode, touch_id)
+}
+
+#[tauri::command]
+pub fn switch_default_storage(
+    state: State<'_, AppState>,
+    storage_mode: String,
+    touch_id: bool,
+) -> Result<SystemStatus, String> {
+    config_editor::quick_setup_global(&state.runner.global_config_dir(), &storage_mode, touch_id)?;
+    let custom = custom_fnox(&state)?;
+    Ok(state.runner.system_status(custom.as_deref()))
+}
+
+#[tauri::command]
+pub fn get_scope_overview(
+    state: State<'_, AppState>,
+    scope: ScopeTarget,
+    profile: String,
+) -> Result<ScopeOverview, String> {
+    let custom = custom_fnox(&state)?;
+    state
+        .runner
+        .scope_overview(custom.as_deref(), &scope, &profile)
+}
+
+#[tauri::command]
+pub fn run_check(
+    state: State<'_, AppState>,
+    scope: ScopeTarget,
+    profile: String,
+) -> Result<CheckReport, String> {
+    let custom = custom_fnox(&state)?;
+    state.runner.check_scope(custom.as_deref(), &scope, &profile)
+}
+
+#[tauri::command]
+pub fn list_secrets_metadata(
+    state: State<'_, AppState>,
+    scope: ScopeTarget,
+    profile: String,
+) -> Result<Vec<SecretMetadata>, String> {
+    let custom = custom_fnox(&state)?;
+    state
+        .runner
+        .list_secrets_metadata(custom.as_deref(), &scope, &profile)
+}
+
+#[tauri::command]
+pub fn set_secret(state: State<'_, AppState>, request: SetSecretRequest) -> Result<(), String> {
+    let custom = custom_fnox(&state)?;
+    state.runner.set_secret(custom.as_deref(), &request)
+}
+
+#[tauri::command]
+pub fn update_secret_meta(request: UpdateSecretMetaRequest) -> Result<(), String> {
+    config_editor::update_secret_metadata(
+        &PathBuf::from(&request.source_path),
+        &request.profile,
+        &request.key,
+        request.description,
+        request.if_missing,
+        request.url,
+    )
+}
+
+#[tauri::command]
+pub fn remove_secret(
+    state: State<'_, AppState>,
+    scope: ScopeTarget,
+    target_file: TargetConfigFile,
+    profile: String,
+    key: String,
+) -> Result<(), String> {
+    let custom = custom_fnox(&state)?;
+    state
+        .runner
+        .remove_secret(custom.as_deref(), &scope, target_file, &profile, &key)
+}
+
+#[tauri::command]
+pub fn reveal_secret(
+    state: State<'_, AppState>,
+    scope: ScopeTarget,
+    profile: String,
+    key: String,
+) -> Result<String, String> {
+    let custom = custom_fnox(&state)?;
+    state
+        .runner
+        .reveal_secret_single(custom.as_deref(), &scope, &profile, &key)
+}
+
+#[tauri::command]
+pub fn preview_dotenv(
+    state: State<'_, AppState>,
+    scope: ScopeTarget,
+    profile: String,
+    dotenv_content: String,
+) -> Result<Vec<DotenvPreviewItem>, String> {
+    let custom = custom_fnox(&state)?;
+    state
+        .runner
+        .preview_dotenv_keys(custom.as_deref(), &scope, &profile, &dotenv_content)
+}
+
+#[tauri::command]
+pub fn import_dotenv(
+    state: State<'_, AppState>,
+    request: ImportDotenvRequest,
+) -> Result<ImportResult, String> {
+    let custom = custom_fnox(&state)?;
+    state.runner.import_dotenv(custom.as_deref(), &request)
+}
+
+#[tauri::command]
+pub fn list_providers(
+    state: State<'_, AppState>,
+    scope: ScopeTarget,
+    profile: String,
+) -> Result<Vec<ProviderInfo>, String> {
+    let custom = custom_fnox(&state)?;
+    state
+        .runner
+        .list_providers(custom.as_deref(), &scope, &profile)
+}
+
+#[tauri::command]
+pub fn delete_provider(
+    source_path: String,
+    profile: String,
+    name: String,
+) -> Result<(), String> {
+    config_editor::remove_provider(&PathBuf::from(source_path), &profile, &name)
+}
+
+#[tauri::command]
+pub fn test_provider(
+    state: State<'_, AppState>,
+    scope: ScopeTarget,
+    profile: String,
+    name: String,
+) -> Result<ProviderTestResult, String> {
+    let custom = custom_fnox(&state)?;
+    state
+        .runner
+        .test_provider(custom.as_deref(), &scope, &profile, &name)
+}
+
+#[tauri::command]
+pub fn get_audit_config(state: State<'_, AppState>) -> Result<AuditConfig, String> {
+    let custom = custom_fnox(&state)?;
+    state.runner.get_audit_config(custom.as_deref())
+}
+
+#[tauri::command]
+pub fn save_audit_config(
+    state: State<'_, AppState>,
+    enabled: bool,
+    custom_path: Option<String>,
+) -> Result<AuditConfig, String> {
+    let global_path = state.runner.global_config_file();
+    config_editor::save_audit_config(&global_path, enabled, custom_path)?;
+    let custom = custom_fnox(&state)?;
+    state.runner.get_audit_config(custom.as_deref())
+}
+
+#[tauri::command]
+pub fn query_audit_logs(
+    state: State<'_, AppState>,
+    request: AuditQueryRequest,
+) -> Result<Vec<AuditEntry>, String> {
+    let custom = custom_fnox(&state)?;
+    state.runner.query_audit_logs(custom.as_deref(), &request)
+}

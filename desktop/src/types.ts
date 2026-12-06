@@ -1,0 +1,147 @@
+export type ScopeTarget =
+  | { kind: "global" }
+  | { kind: "project"; path: string };
+
+export type TargetConfigFile = "global" | "project_main" | "project_local";
+
+export type ViewMode = "secrets" | "audit";
+
+export interface RegisteredProject {
+  path: string;
+  name: string;
+  addedAt: string;
+}
+
+export interface AppPreferences {
+  projects: RegisteredProject[];
+  customFnoxPath: string | null;
+  revealTimeoutSecs: number;
+  clipboardClearSecs: number;
+}
+
+export interface SystemStatus {
+  fnoxFound: boolean;
+  fnoxPath: string | null;
+  fnoxVersion: string | null;
+  globalConfigDir: string;
+  globalConfigFile: string;
+  globalConfigExists: boolean;
+  defaultStorageMode: string | null;
+  keychainTouchId: boolean;
+  platform: string;
+  error: string | null;
+}
+
+export interface ProfileSummary {
+  name: string;
+  secretCount: number;
+}
+
+export interface ScopeOverview {
+  initialized: boolean;
+  activeProfile: string;
+  defaultProvider: string | null;
+  profiles: ProfileSummary[];
+  secretCount: number;
+  providerCount: number;
+}
+
+export interface SecretMetadata {
+  key: string;
+  provider: string | null;
+  description: string | null;
+  ifMissing: string | null;
+  defaultValue: string | null;
+  url: string | null;
+  asFile: boolean;
+  envInjectable: boolean;
+  sourcePath: string;
+  sourceKind: string;
+}
+
+export interface SetSecretRequest {
+  scope: ScopeTarget;
+  targetFile: TargetConfigFile;
+  profile: string;
+  key: string;
+  value: string;
+  provider: string | null;
+  description: string | null;
+  ifMissing: string | null;
+  url: string | null;
+  defaultValue: string | null;
+}
+
+export interface UpdateSecretMetaRequest {
+  sourcePath: string;
+  profile: string;
+  key: string;
+  description: string | null;
+  ifMissing: string | null;
+  url: string | null;
+}
+
+export interface CheckReport {
+  healthy: boolean;
+  summary: string;
+  details: string;
+}
+
+export interface ProviderInfo {
+  name: string;
+  providerType: string;
+  isDefault: boolean;
+  sourcePath: string;
+  sourceKind: string;
+  fields: Record<string, string>;
+  touchId: boolean;
+}
+
+export interface ProviderTestResult {
+  name: string;
+  success: boolean;
+  message: string;
+}
+
+export interface AuditConfig {
+  enabled: boolean;
+  customPath: string | null;
+  resolvedPath: string | null;
+  globalConfigPath: string;
+}
+
+export interface AuditEntry {
+  ts: string;
+  command: string;
+  profile: string[];
+  config: string;
+  secret: string;
+  provider: string;
+  cached: boolean;
+}
+
+export interface AuditQueryRequest {
+  scope: ScopeTarget;
+  secret: string | null;
+  command: string | null;
+  provider: string | null;
+  limit: number | null;
+}
+
+export interface DotenvPreviewItem {
+  key: string;
+  alreadyExists: boolean;
+}
+
+export interface ImportDotenvRequest {
+  scope: ScopeTarget;
+  targetFile: TargetConfigFile;
+  profile: string;
+  provider: string | null;
+  dotenvContent: string;
+}
+
+export interface ImportResult {
+  importedCount: number;
+  message: string;
+}

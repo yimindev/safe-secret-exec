@@ -1,0 +1,26 @@
+# OS & IDE
+.DS_Store
+.idea/
+.vscode/
+
+# JS / Frontend
+node_modules/
+dist/
+.vite/
+
+# Rust / Tauri
+**/target/
+desktop/src-tauri/gen/
+
+# Secrets & local overrides (NEVER commit plaintext secrets or local key stores)
+.env
+.env.*
+!.env.example
+fnox.local.toml
+*.kdbx
+age.txt
+identities.txt
+
+# Scratch / Temp
+.tmp/
+tmp/
