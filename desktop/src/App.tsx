@@ -228,11 +228,10 @@ export function App() {
                   <ShieldCheck className="h-6 w-6" aria-hidden="true" />
                 </div>
                 <h2 className="mt-4 text-base font-semibold text-slate-900">
-                  开始安全管理你的密钥
+                  开始安全管理你的密钥与环境变量
                 </h2>
                 <p className="mt-2 text-xs leading-relaxed text-slate-500">
-                  默认使用本地加密文件保存，零外部依赖、无弹窗干扰，所有配置完全遵循{" "}
-                  <code className="font-mono text-slate-700">fnox</code> 原生格式。
+                  基于 <code className="font-mono text-slate-700">fnox</code> 原生格式，默认本地加密保存。
                 </p>
                 <div className="mt-6 flex flex-col gap-2.5">
                   <button

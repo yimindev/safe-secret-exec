@@ -84,12 +84,7 @@ export function AuditView({ scope, onError }: AuditViewProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3">
-        <div>
-          <div className="text-xs font-semibold text-slate-900">访问日志开关</div>
-          <div className="mt-0.5 text-[11px] text-slate-500">
-            记录密钥何时被终端命令、AI 或桌面端读取（仅记录元数据，不含明文）
-          </div>
-        </div>
+        <div className="text-xs font-semibold text-slate-900">访问日志</div>
         <label className="inline-flex items-center gap-2 text-xs text-slate-700">
           <input
             type="checkbox"
@@ -105,7 +100,7 @@ export function AuditView({ scope, onError }: AuditViewProps) {
         <form onSubmit={handleFilterSubmit} className="flex flex-wrap items-center gap-2.5">
           <div className="relative flex-1 min-w-[180px]">
             <label htmlFor="audit-secret-filter" className="sr-only">
-              按密钥名称筛选
+              按名称筛选
             </label>
             <Search
               className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
@@ -116,7 +111,7 @@ export function AuditView({ scope, onError }: AuditViewProps) {
               type="search"
               value={secretFilter}
               onChange={(e) => setSecretFilter(e.target.value)}
-              placeholder="按密钥名称精确筛选..."
+              placeholder="筛选名称..."
               autoCorrect="off"
               autoCapitalize="none"
               spellCheck={false}
@@ -152,8 +147,7 @@ export function AuditView({ scope, onError }: AuditViewProps) {
           <ScrollText className="mx-auto h-8 w-8 text-slate-300" aria-hidden="true" />
           <div className="mt-2.5 text-sm font-medium text-slate-700">暂无访问记录</div>
           <p className="mt-1 text-xs text-slate-500">
-            在「查看/复制」密钥或通过 <code className="font-mono">fnox exec</code> /{" "}
-            <code className="font-mono">fnox mcp</code> 执行命令后会记录在此。
+            查看密钥或运行 fnox 命令后会显示在此
           </p>
         </div>
       ) : (
@@ -161,18 +155,18 @@ export function AuditView({ scope, onError }: AuditViewProps) {
           <div
             tabIndex={0}
             role="region"
-            aria-label="密钥访问记录"
+            aria-label="访问记录"
             className="min-h-0 flex-1 overflow-auto overscroll-none"
           >
             <table className="w-full border-separate border-spacing-0 text-left text-xs">
-              <caption className="sr-only">密钥访问记录</caption>
+              <caption className="sr-only">访问记录</caption>
               <thead className="sticky top-0 z-10">
                 <tr className="text-[11px] font-medium text-slate-500">
                   <th scope="col" className="border-b border-slate-200 bg-slate-50 px-3.5 py-2.5">
                     时间
                   </th>
                   <th scope="col" className="border-b border-slate-200 bg-slate-50 px-3.5 py-2.5">
-                    密钥名称
+                    名称
                   </th>
                   <th scope="col" className="border-b border-slate-200 bg-slate-50 px-3.5 py-2.5">
                     来源

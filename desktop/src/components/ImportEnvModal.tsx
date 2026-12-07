@@ -33,22 +33,28 @@ export function ImportEnvModal({
     scope.kind === "global" ? "global" : "project_main",
   );
   const [preview, setPreview] = useState<DotenvPreviewItem[]>([]);
+  const [plainKeySet, setPlainKeySet] = useState<Set<string>>(() => new Set());
   const [dragging, setDragging] = useState(false);
   const [importing, setImporting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+
+  const encryptProviders = providers.filter((p) => p.providerType !== "plain");
 
   useEffect(() => {
     if (open) {
       setDotenvContent("");
       setPreview([]);
+      setPlainKeySet(new Set());
       setErr(null);
       setTargetFile(scope.kind === "global" ? "global" : "project_main");
-      const defProv = providers.find((p) => p.isDefault)?.name ?? providers[0]?.name ?? "";
+      const encList = providers.filter((p) => p.providerType !== "plain");
+      const defProv = encList.find((p) => p.isDefault)?.name ?? encList[0]?.name ?? "";
       setProvider(defProv);
     } else {
       // Clear sensitive dotenv buffer when closed
       setDotenvContent("");
       setPreview([]);
+      setPlainKeySet(new Set());
     }
   }, [open, scope, providers]);
 
@@ -57,6 +63,7 @@ export function ImportEnvModal({
     setErr(null);
     if (!content.trim()) {
       setPreview([]);
+      setPlainKeySet(new Set());
       return;
     }
     try {
@@ -65,6 +72,30 @@ export function ImportEnvModal({
     } catch (error) {
       setErr(String(error));
     }
+  };
+
+  const plainKeys = preview.filter((i) => plainKeySet.has(i.key)).map((i) => i.key);
+  const plainCount = plainKeys.length;
+  const secretCount = preview.length - plainCount;
+
+  const handleSetAllEncrypted = () => {
+    setPlainKeySet(new Set());
+  };
+
+  const handleSetAllPlain = () => {
+    setPlainKeySet(new Set(preview.map((i) => i.key)));
+  };
+
+  const setItemPlain = (key: string, plain: boolean) => {
+    setPlainKeySet((prev) => {
+      const next = new Set(prev);
+      if (plain) {
+        next.add(key);
+      } else {
+        next.delete(key);
+      }
+      return next;
+    });
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -78,9 +109,11 @@ export function ImportEnvModal({
         profile,
         provider: provider || null,
         dotenvContent,
+        plainKeys,
       });
       setDotenvContent("");
       setPreview([]);
+      setPlainKeySet(new Set());
       onClose();
     } catch (error) {
       setErr(String(error));
@@ -89,13 +122,15 @@ export function ImportEnvModal({
     }
   };
 
+  const submitLabel = importing ? "导入中..." : `导入 ${preview.length} 项`;
+
   return (
     <Modal open={open} title="导入 .env" onClose={onClose} maxWidthClass="max-w-xl">
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
           <div className="mb-1.5 flex items-center justify-between">
             <label htmlFor="dotenv-textarea" className="text-xs font-medium text-slate-700">
-              选择 .env 文件或粘贴内容（导入后自动加密并清空明文缓冲）
+              粘贴或拖入 .env 内容
             </label>
             <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50">
               <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
@@ -130,7 +165,7 @@ export function ImportEnvModal({
               const text = await file.text();
               await handlePreview(text);
             }}
-            placeholder={"OPENAI_API_KEY=sk-...\nGITHUB_TOKEN=ghp_..."}
+            placeholder={"OPENAI_BASE_URL=https://api.openai.com/v1\nOPENAI_API_KEY=sk-..."}
             autoCorrect="off"
             autoCapitalize="none"
             spellCheck={false}
@@ -140,32 +175,99 @@ export function ImportEnvModal({
                 : "border-slate-300 bg-white"
             }`}
           />
-          <p className="mt-1 text-[11px] text-slate-400">
-            {navigator.userAgent.includes("Mac")
-              ? "支持直接拖入 .env 文件；macOS 选择框中按 ⌘ + Shift + . 可显示隐藏文件"
-              : "支持直接拖入 .env 文件"}
-          </p>
+          {navigator.userAgent.includes("Mac") && (
+            <p className="mt-1 text-[11px] text-slate-400">
+              macOS 选择框按 ⌘⇧. 显示隐藏文件
+            </p>
+          )}
         </div>
 
         {preview.length > 0 && (
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-            <div className="mb-2 text-xs font-medium text-slate-700">
-              识别到 {preview.length} 个键名（已隐藏值）
-            </div>
-            <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
-              {preview.map((item) => (
-                <span
-                  key={item.key}
-                  className={`rounded px-2 py-0.5 font-mono text-[11px] ${
-                    item.alreadyExists
-                      ? "bg-amber-50 text-amber-800 ring-1 ring-amber-200"
-                      : "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200"
-                  }`}
-                >
-                  {item.key}
-                  {item.alreadyExists ? " (覆盖)" : ""}
+          <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-medium text-slate-700">
+                <span>识别到 {preview.length} 项</span>
+                <span className="rounded bg-emerald-100/80 px-1.5 py-0.5 text-[10px] text-emerald-800">
+                  {secretCount} 加密
                 </span>
-              ))}
+                <span className="rounded bg-sky-100/80 px-1.5 py-0.5 text-[10px] text-sky-800">
+                  {plainCount} 明文
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleSetAllEncrypted}
+                  className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100"
+                >
+                  全部加密
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSetAllPlain}
+                  className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100"
+                >
+                  全部明文
+                </button>
+              </div>
+            </div>
+
+            <div className="max-h-52 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200 bg-white">
+              {preview.map((item) => {
+                const isPlain = plainKeySet.has(item.key);
+                return (
+                  <div
+                    key={item.key}
+                    className="flex items-center justify-between gap-2 px-3 py-1.5"
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span
+                        title={item.key}
+                        className="truncate font-mono text-xs text-slate-800"
+                      >
+                        {item.key}
+                      </span>
+                      {item.alreadyExists && (
+                        <span className="shrink-0 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-amber-200">
+                          覆盖
+                        </span>
+                      )}
+                    </div>
+
+                    <div
+                      role="group"
+                      aria-label={`${item.key} 存储类型`}
+                      className="inline-flex shrink-0 overflow-hidden rounded-md border border-slate-200 bg-slate-50 p-0.5 text-[11px]"
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={!isPlain}
+                        onClick={() => setItemPlain(item.key, false)}
+                        className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                          !isPlain
+                            ? "bg-emerald-600 text-white shadow-2xs"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        加密
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={isPlain}
+                        onClick={() => setItemPlain(item.key, true)}
+                        className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                          isPlain
+                            ? "bg-sky-600 text-white shadow-2xs"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        明文
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
@@ -187,7 +289,7 @@ export function ImportEnvModal({
                 className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] text-slate-800 disabled:bg-slate-100 disabled:opacity-70"
               >
                 {scope.kind === "global" ? (
-                  <option value="global">通用配置</option>
+                  <option value="global">全局通用</option>
                 ) : (
                   <>
                     <option value="project_main">项目 (fnox.toml)</option>
@@ -199,7 +301,7 @@ export function ImportEnvModal({
 
             <div>
               <label htmlFor="import-provider" className="block text-[11px] text-slate-600">
-                存储通道
+                加密存储通道
               </label>
               <select
                 id="import-provider"
@@ -207,10 +309,10 @@ export function ImportEnvModal({
                 onChange={(e) => setProvider(e.target.value)}
                 className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-800"
               >
-                {providers.length === 0 ? (
+                {encryptProviders.length === 0 ? (
                   <option value="">跟随默认</option>
                 ) : (
-                  providers.map((p) => (
+                  encryptProviders.map((p) => (
                     <option key={p.name} value={p.name}>
                       {p.name} ({p.providerType})
                     </option>
@@ -240,7 +342,7 @@ export function ImportEnvModal({
             disabled={importing || preview.length === 0}
             className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
           >
-            {importing ? "导入中..." : `加密导入 ${preview.length} 项`}
+            {submitLabel}
           </button>
         </div>
       </form>

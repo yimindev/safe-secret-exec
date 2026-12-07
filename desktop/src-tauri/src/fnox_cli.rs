@@ -449,20 +449,36 @@ impl FnoxRunner {
         let described: EnvDescribeJson = serde_json::from_str(out.stdout.trim())
             .map_err(|e| format!("Failed to parse fnox env --describe output: {e}"))?;
 
+        let effective_providers = self
+            .list_providers(custom_bin, scope, prof)
+            .unwrap_or_default();
+        let provider_types: BTreeMap<String, String> = effective_providers
+            .iter()
+            .map(|p| (p.name.clone(), p.provider_type.clone()))
+            .collect();
+        let default_provider_type: Option<String> = effective_providers
+            .iter()
+            .find(|p| p.is_default)
+            .map(|p| p.provider_type.clone());
+
         let mut by_file: BTreeMap<String, BTreeMap<String, SecretMetadata>> = BTreeMap::new();
+        let mut by_file_raw: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
         for k in &described.keys {
             if let Some(src) = &k.source {
                 if !by_file.contains_key(&src.path) {
                     let kind = classify_config_kind(Path::new(&src.path), &global_file, scope);
                     let mut map = BTreeMap::new();
+                    let mut raw_map = BTreeMap::new();
                     if let Ok(parsed) =
                         config_editor::inspect_config_file(Path::new(&src.path), &kind, prof)
                     {
                         for s in parsed.secrets {
                             map.insert(s.key.clone(), s);
                         }
+                        raw_map = parsed.raw_values;
                     }
                     by_file.insert(src.path.clone(), map);
+                    by_file_raw.insert(src.path.clone(), raw_map);
                 }
             }
         }
@@ -480,24 +496,66 @@ impl FnoxRunner {
                 classify_config_kind(Path::new(&src_path), &global_file, scope)
             };
             let toml_meta = by_file.get(&src_path).and_then(|m| m.get(&k.key));
+            let provider_opt = toml_meta.and_then(|m| m.provider.clone());
+            let default_val = toml_meta.and_then(|m| m.default_value.clone());
+            let raw_val = by_file_raw
+                .get(&src_path)
+                .and_then(|m| m.get(&k.key))
+                .cloned();
+
+            // SECURITY INVARIANT: Only verified `plain` entries (or bare `default`-only fallback
+            // without a non-plain provider) may expose `plain_value`. Ciphertext/remote keys
+            // MUST ALWAYS have `is_plain = false` and `plain_value = None`.
+            let (is_plain, plain_value) = if let Some(ref p_name) = provider_opt {
+                if provider_types.get(p_name).map(String::as_str) == Some("plain") {
+                    (true, raw_val.or_else(|| default_val.clone()))
+                } else {
+                    (false, None)
+                }
+            } else if raw_val.is_some() {
+                if matches!(default_provider_type.as_deref(), None | Some("plain")) {
+                    (true, raw_val)
+                } else {
+                    (false, None)
+                }
+            } else if default_val.is_some() {
+                (true, default_val.clone())
+            } else {
+                (false, None)
+            };
 
             results.push(SecretMetadata {
                 key: k.key,
-                provider: toml_meta.and_then(|m| m.provider.clone()),
+                provider: provider_opt,
                 description: k
                     .description
                     .or_else(|| toml_meta.and_then(|m| m.description.clone())),
                 if_missing: toml_meta.and_then(|m| m.if_missing.clone()),
-                default_value: toml_meta.and_then(|m| m.default_value.clone()),
+                default_value: default_val,
                 url: toml_meta.and_then(|m| m.url.clone()),
                 as_file: k.as_file,
                 env_injectable: k.env,
                 source_path: src_path,
                 source_kind: src_kind,
+                is_plain,
+                plain_value,
             });
         }
 
         Ok(results)
+    }
+
+    fn resolve_or_create_plain_provider(
+        &self,
+        custom_bin: Option<&str>,
+        scope: &ScopeTarget,
+        profile: &str,
+    ) -> Result<String, String> {
+        let providers = self.list_providers(custom_bin, scope, profile)?;
+        if let Some(existing) = providers.iter().find(|p| p.provider_type == "plain") {
+            return Ok(existing.name.clone());
+        }
+        config_editor::ensure_plain_provider(&self.global_config_file())
     }
 
     pub fn set_secret(&self, custom_bin: Option<&str>, req: &SetSecretRequest) -> Result<(), String> {
@@ -508,6 +566,20 @@ impl FnoxRunner {
         let cwd = self.resolve_scope_cwd(&req.scope)?;
         let target_path = self.resolve_target_file(&req.scope, req.target_file)?;
         config_editor::ensure_config_file_exists(&target_path)?;
+
+        let chosen_provider: Option<String> = if req.as_plain {
+            Some(self.resolve_or_create_plain_provider(custom_bin, &req.scope, &req.profile)?)
+        } else if let Some(p) = req.provider.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(p.to_string())
+        } else {
+            let providers = self.list_providers(custom_bin, &req.scope, &req.profile)?;
+            providers
+                .iter()
+                .find(|p| p.is_default && p.provider_type != "plain")
+                .or_else(|| providers.iter().find(|p| p.provider_type != "plain"))
+                .map(|p| p.name.clone())
+        };
+
         let (mut args, is_global) = build_write_target_args(&req.scope, req.target_file, &req.profile);
         args.push("set".into());
         if is_global {
@@ -515,7 +587,7 @@ impl FnoxRunner {
         }
         args.push(key.into());
 
-        if let Some(p) = req.provider.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(p) = chosen_provider.as_deref() {
             args.push("--provider".into());
             args.push(p.into());
         }
@@ -652,28 +724,93 @@ impl FnoxRunner {
             return Err("未在内容中识别到有效的 KEY=VALUE 条目。".into());
         }
 
-        let providers = self.list_providers(custom_bin, &req.scope, &req.profile)?;
-        let chosen_provider = req
-            .provider
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .and_then(|name| providers.iter().find(|p| p.name == name))
-            .or_else(|| providers.iter().find(|p| p.is_default))
-            .or_else(|| providers.first());
-
-        let provider_name = chosen_provider
-            .map(|p| p.name.clone())
-            .ok_or_else(|| "尚未配置默认存储方式，请先在设置中完成初始化。".to_string())?;
-        let provider_type = chosen_provider
-            .map(|p| p.provider_type.as_str())
-            .unwrap_or("age");
+        let plain_set: BTreeSet<&str> = req.plain_keys.iter().map(String::as_str).collect();
+        let (secret_dotenv, plain_dotenv, secret_entries, plain_entries) =
+            partition_dotenv_lines(&req.dotenv_content, &plain_set);
 
         let cwd = self.resolve_scope_cwd(&req.scope)?;
         let target_path = self.resolve_target_file(&req.scope, req.target_file)?;
         config_editor::ensure_config_file_exists(&target_path)?;
 
-        if provider_type == "age" || provider_type == "plain" {
+        let mut secret_count = 0usize;
+        if !secret_entries.is_empty() {
+            let providers = self.list_providers(custom_bin, &req.scope, &req.profile)?;
+            let chosen_provider = req
+                .provider
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .and_then(|name| providers.iter().find(|p| p.name == name))
+                .or_else(|| {
+                    providers
+                        .iter()
+                        .find(|p| p.is_default && p.provider_type != "plain")
+                })
+                .or_else(|| providers.iter().find(|p| p.provider_type != "plain"))
+                .or_else(|| providers.iter().find(|p| p.is_default))
+                .or_else(|| providers.first());
+
+            let provider_name = chosen_provider
+                .map(|p| p.name.clone())
+                .ok_or_else(|| "尚未配置默认存储方式，请先在设置中完成初始化。".to_string())?;
+            let provider_type = chosen_provider
+                .map(|p| p.provider_type.as_str())
+                .unwrap_or("age");
+
+            let unique_secret_keys: BTreeSet<&str> =
+                secret_entries.iter().map(|(k, _)| k.as_str()).collect();
+            secret_count = unique_secret_keys.len();
+
+            if provider_type == "age" || provider_type == "plain" {
+                let (mut args, is_global) =
+                    build_write_target_args(&req.scope, req.target_file, &req.profile);
+                args.push("import".into());
+                if is_global {
+                    args.push("-g".into());
+                }
+                args.push("env".into());
+                args.push("--provider".into());
+                args.push(provider_name);
+                args.push("--force".into());
+
+                let payload = Zeroizing::new(secret_dotenv);
+                let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                let out = self.exec_fnox(custom_bin, Some(&cwd), &arg_refs, Some(payload), false)?;
+                if out.status_code != 0 {
+                    return Err(clean_cli_error(&out));
+                }
+            } else {
+                // Non-encryption backends (e.g. OS keychain) do not support `fnox import`.
+                // Pipe each value cleanly via stdin through `fnox set` so user experience stays uniform.
+                for (k, v) in secret_entries {
+                    self.set_secret(
+                        custom_bin,
+                        &SetSecretRequest {
+                            scope: req.scope.clone(),
+                            target_file: req.target_file,
+                            profile: req.profile.clone(),
+                            key: k,
+                            value: (*v).clone(),
+                            provider: Some(provider_name.clone()),
+                            description: None,
+                            if_missing: Some("error".into()),
+                            url: None,
+                            default_value: None,
+                            as_plain: false,
+                        },
+                    )?;
+                }
+            }
+        }
+
+        let mut plain_count = 0usize;
+        if !plain_entries.is_empty() {
+            let plain_provider =
+                self.resolve_or_create_plain_provider(custom_bin, &req.scope, &req.profile)?;
+            let unique_plain_keys: BTreeSet<&str> =
+                plain_entries.iter().map(|(k, _)| k.as_str()).collect();
+            plain_count = unique_plain_keys.len();
+
             let (mut args, is_global) =
                 build_write_target_args(&req.scope, req.target_file, &req.profile);
             args.push("import".into());
@@ -682,46 +819,27 @@ impl FnoxRunner {
             }
             args.push("env".into());
             args.push("--provider".into());
-            args.push(provider_name);
+            args.push(plain_provider);
             args.push("--force".into());
 
-            let payload = Zeroizing::new(req.dotenv_content.clone());
+            let payload = Zeroizing::new(plain_dotenv);
             let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
             let out = self.exec_fnox(custom_bin, Some(&cwd), &arg_refs, Some(payload), false)?;
             if out.status_code != 0 {
                 return Err(clean_cli_error(&out));
             }
-            Ok(ImportResult {
-                imported_count: entries.len(),
-                message: out.stdout.trim().to_string(),
-            })
-        } else {
-            // Non-encryption backends (e.g. OS keychain) do not support `fnox import`.
-            // Pipe each value cleanly via stdin through `fnox set` so user experience stays uniform.
-            let mut count = 0usize;
-            for (k, v) in entries {
-                self.set_secret(
-                    custom_bin,
-                    &SetSecretRequest {
-                        scope: req.scope.clone(),
-                        target_file: req.target_file,
-                        profile: req.profile.clone(),
-                        key: k,
-                        value: (*v).clone(),
-                        provider: Some(provider_name.clone()),
-                        description: None,
-                        if_missing: Some("error".into()),
-                        url: None,
-                        default_value: None,
-                    },
-                )?;
-                count += 1;
-            }
-            Ok(ImportResult {
-                imported_count: count,
-                message: format!("已安全导入 {count} 条密钥到 {provider_name}。"),
-            })
         }
+
+        let message = match (secret_count, plain_count) {
+            (s, p) if s > 0 && p > 0 => format!("已导入 {s} 条加密密钥、{p} 条明文配置。"),
+            (0, p) => format!("已导入 {p} 条明文配置。"),
+            (s, _) => format!("已安全导入 {s} 条加密密钥。"),
+        };
+
+        Ok(ImportResult {
+            imported_count: secret_count + plain_count,
+            message,
+        })
     }
 
     pub fn list_providers(
@@ -936,6 +1054,56 @@ fn parse_dotenv_entries(content: &str) -> Vec<(String, Zeroizing<String>)> {
     out
 }
 
+fn partition_dotenv_lines(
+    content: &str,
+    plain_keys: &BTreeSet<&str>,
+) -> (
+    String,
+    String,
+    Vec<(String, Zeroizing<String>)>,
+    Vec<(String, Zeroizing<String>)>,
+) {
+    let mut secret_lines = Vec::new();
+    let mut plain_lines = Vec::new();
+    let mut secret_entries = Vec::new();
+    let mut plain_entries = Vec::new();
+
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let cleaned = line.strip_prefix("export ").map(str::trim).unwrap_or(line);
+        if let Some((k, v)) = cleaned.split_once('=') {
+            let key = k.trim();
+            if key.is_empty() || key.contains(char::is_whitespace) {
+                continue;
+            }
+            let mut val = v.trim();
+            if (val.starts_with('"') && val.ends_with('"') && val.len() >= 2)
+                || (val.starts_with('\'') && val.ends_with('\'') && val.len() >= 2)
+            {
+                val = &val[1..val.len() - 1];
+            }
+            let entry = (key.to_string(), Zeroizing::new(val.to_string()));
+            if plain_keys.contains(key) {
+                plain_lines.push(cleaned);
+                plain_entries.push(entry);
+            } else {
+                secret_lines.push(cleaned);
+                secret_entries.push(entry);
+            }
+        }
+    }
+
+    (
+        secret_lines.join("\n"),
+        plain_lines.join("\n"),
+        secret_entries,
+        plain_entries,
+    )
+}
+
 fn same_path(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
@@ -1104,6 +1272,7 @@ mod tests {
                     if_missing: Some("error".into()),
                     url: None,
                     default_value: None,
+                    as_plain: false,
                 },
             )
             .unwrap();
@@ -1148,6 +1317,7 @@ mod tests {
                     if_missing: Some("error".into()),
                     url: None,
                     default_value: None,
+                    as_plain: false,
                 },
             )
             .unwrap();
@@ -1181,6 +1351,7 @@ mod tests {
                     provider: None,
                     dotenv_content: "LOCAL_KEY=\"val999\"\n# comment\nexport SECOND_KEY=val888\n"
                         .into(),
+                    plain_keys: vec![],
                 },
             )
             .unwrap();
@@ -1228,6 +1399,176 @@ mod tests {
             .list_secrets_metadata(None, &proj_scope, "default")
             .unwrap();
         assert_eq!(list_after_rm.len(), 2);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn isolated_plain_and_encrypted_lifecycle() {
+        let (root, runner) = isolated_runner("plain_lifecycle");
+        let status = runner.system_status(None);
+        if !status.fnox_found {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+
+        config_editor::quick_setup_global(&runner.global_config_dir(), "age", false).unwrap();
+        let proj_path = root.join("proj").to_string_lossy().to_string();
+        let proj_scope = ScopeTarget::Project {
+            path: proj_path.clone(),
+        };
+
+        // 1. Add a plaintext entry -> auto-creates [providers.plain] in global config without changing default_provider
+        runner
+            .set_secret(
+                None,
+                &SetSecretRequest {
+                    scope: proj_scope.clone(),
+                    target_file: TargetConfigFile::ProjectMain,
+                    profile: "default".into(),
+                    key: "DB_USER".into(),
+                    value: "alice@example.com".into(),
+                    provider: None,
+                    description: Some("数据库账号".into()),
+                    if_missing: Some("error".into()),
+                    url: None,
+                    default_value: None,
+                    as_plain: true,
+                },
+            )
+            .unwrap();
+
+        // 2. Add an encrypted entry -> remains masked in list_secrets_metadata
+        runner
+            .set_secret(
+                None,
+                &SetSecretRequest {
+                    scope: proj_scope.clone(),
+                    target_file: TargetConfigFile::ProjectMain,
+                    profile: "default".into(),
+                    key: "DB_PASSWORD".into(),
+                    value: "s3cr3t_pw".into(),
+                    provider: None,
+                    description: Some("数据库密码".into()),
+                    if_missing: Some("error".into()),
+                    url: None,
+                    default_value: None,
+                    as_plain: false,
+                },
+            )
+            .unwrap();
+
+        let list = runner
+            .list_secrets_metadata(None, &proj_scope, "default")
+            .unwrap();
+        let user_item = list.iter().find(|s| s.key == "DB_USER").unwrap();
+        assert!(user_item.is_plain);
+        assert_eq!(user_item.plain_value.as_deref(), Some("alice@example.com"));
+
+        let pass_item = list.iter().find(|s| s.key == "DB_PASSWORD").unwrap();
+        assert!(!pass_item.is_plain);
+        assert_eq!(pass_item.plain_value, None);
+
+        // 3. Convert Plain -> Encrypted
+        runner
+            .set_secret(
+                None,
+                &SetSecretRequest {
+                    scope: proj_scope.clone(),
+                    target_file: TargetConfigFile::ProjectMain,
+                    profile: "default".into(),
+                    key: "DB_USER".into(),
+                    value: "alice_secret".into(),
+                    provider: None,
+                    description: Some("转为加密".into()),
+                    if_missing: Some("error".into()),
+                    url: None,
+                    default_value: None,
+                    as_plain: false,
+                },
+            )
+            .unwrap();
+
+        let list2 = runner
+            .list_secrets_metadata(None, &proj_scope, "default")
+            .unwrap();
+        let user_encrypted = list2.iter().find(|s| s.key == "DB_USER").unwrap();
+        assert!(!user_encrypted.is_plain);
+        assert_eq!(user_encrypted.plain_value, None);
+        assert_eq!(
+            runner
+                .reveal_secret_single(None, &proj_scope, "default", "DB_USER")
+                .unwrap(),
+            "alice_secret"
+        );
+
+        // 4. Convert Encrypted -> Plain
+        runner
+            .set_secret(
+                None,
+                &SetSecretRequest {
+                    scope: proj_scope.clone(),
+                    target_file: TargetConfigFile::ProjectMain,
+                    profile: "default".into(),
+                    key: "DB_USER".into(),
+                    value: "bob@example.com".into(),
+                    provider: None,
+                    description: Some("转回明文".into()),
+                    if_missing: Some("error".into()),
+                    url: None,
+                    default_value: None,
+                    as_plain: true,
+                },
+            )
+            .unwrap();
+
+        let list3 = runner
+            .list_secrets_metadata(None, &proj_scope, "default")
+            .unwrap();
+        let user_plain_again = list3.iter().find(|s| s.key == "DB_USER").unwrap();
+        assert!(user_plain_again.is_plain);
+        assert_eq!(
+            user_plain_again.plain_value.as_deref(),
+            Some("bob@example.com")
+        );
+
+        // 5. Mixed dotenv import with plain_keys
+        let imp = runner
+            .import_dotenv(
+                None,
+                &ImportDotenvRequest {
+                    scope: proj_scope.clone(),
+                    target_file: TargetConfigFile::ProjectMain,
+                    profile: "default".into(),
+                    provider: None,
+                    dotenv_content:
+                        "OPENAI_BASE_URL=\"https://api.example.com/v1\"\nOPENAI_API_KEY=sk-test-123\n"
+                            .into(),
+                    plain_keys: vec!["OPENAI_BASE_URL".into()],
+                },
+            )
+            .unwrap();
+        assert_eq!(imp.imported_count, 2);
+
+        let list4 = runner
+            .list_secrets_metadata(None, &proj_scope, "default")
+            .unwrap();
+        let url_item = list4.iter().find(|s| s.key == "OPENAI_BASE_URL").unwrap();
+        assert!(url_item.is_plain);
+        assert_eq!(
+            url_item.plain_value.as_deref(),
+            Some("https://api.example.com/v1")
+        );
+
+        let key_item = list4.iter().find(|s| s.key == "OPENAI_API_KEY").unwrap();
+        assert!(!key_item.is_plain);
+        assert_eq!(key_item.plain_value, None);
+        assert_eq!(
+            runner
+                .reveal_secret_single(None, &proj_scope, "default", "OPENAI_API_KEY")
+                .unwrap(),
+            "sk-test-123"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

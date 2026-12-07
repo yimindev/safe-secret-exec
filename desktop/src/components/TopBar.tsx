@@ -29,7 +29,7 @@ export function TopBar({
     viewMode === "audit"
       ? "访问记录"
       : scope.kind === "global"
-        ? "通用密钥"
+        ? "全局通用"
         : scope.path.split(/[\\/]/).filter(Boolean).pop() ?? scope.path;
 
   const profiles = overview?.profiles ?? [];
@@ -61,7 +61,7 @@ export function TopBar({
               {...dragProps}
               className="mt-0.5 truncate text-xs text-slate-500"
             >
-              仅记录密钥被读取的时间与来源，绝不记录密钥值
+              仅记录读取来源与时间，不含明文
             </p>
           )}
         </div>

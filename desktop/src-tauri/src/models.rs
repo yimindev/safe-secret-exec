@@ -79,6 +79,8 @@ pub struct SecretMetadata {
     pub env_injectable: bool,
     pub source_path: String,
     pub source_kind: String, // "global" | "project" | "local" | "inherited"
+    pub is_plain: bool,
+    pub plain_value: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -94,6 +96,8 @@ pub struct SetSecretRequest {
     pub if_missing: Option<String>,
     pub url: Option<String>,
     pub default_value: Option<String>,
+    #[serde(default)]
+    pub as_plain: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -192,6 +196,8 @@ pub struct ImportDotenvRequest {
     pub profile: String,
     pub provider: Option<String>,
     pub dotenv_content: String,
+    #[serde(default)]
+    pub plain_keys: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

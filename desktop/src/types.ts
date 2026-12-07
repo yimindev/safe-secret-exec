@@ -55,6 +55,8 @@ export interface SecretMetadata {
   envInjectable: boolean;
   sourcePath: string;
   sourceKind: string;
+  isPlain: boolean;
+  plainValue: string | null;
 }
 
 export interface SetSecretRequest {
@@ -68,6 +70,7 @@ export interface SetSecretRequest {
   ifMissing: string | null;
   url: string | null;
   defaultValue: string | null;
+  asPlain?: boolean;
 }
 
 export interface UpdateSecretMetaRequest {
@@ -137,6 +140,7 @@ export interface ImportDotenvRequest {
   profile: string;
   provider: string | null;
   dotenvContent: string;
+  plainKeys?: string[];
 }
 
 export interface ImportResult {

@@ -103,7 +103,7 @@ export function SettingsModal({
     <Modal open={open} title="设置" onClose={onClose} maxWidthClass="max-w-lg">
       <form onSubmit={handleSubmit} className="space-y-5">
         <fieldset className="space-y-2.5">
-          <legend className="text-xs font-medium text-slate-700">默认存储方式</legend>
+          <legend className="text-xs font-medium text-slate-700">密钥存储方式</legend>
           <div className="grid gap-2.5">
             <label
               className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 text-xs transition-colors ${
@@ -123,7 +123,7 @@ export function SettingsModal({
               <div>
                 <div className="font-medium text-slate-900">本地加密文件（推荐）</div>
                 <div className="mt-0.5 text-[11px] text-slate-500">
-                  零外部依赖、无系统授权弹窗；密文写入配置文件，私钥本地妥善保存。
+                  密文存配置文件，无系统弹窗
                 </div>
               </div>
             </label>
@@ -149,8 +149,8 @@ export function SettingsModal({
                 </div>
                 <div className="mt-0.5 text-[11px] text-slate-500">
                   {isWindows
-                    ? "由 Windows 凭据管理器加密托管，仅在查看或复制单条密钥时按需读取。"
-                    : "由系统钥匙串加密托管，仅在查看或复制单条密钥时按需读取。"}
+                    ? "由 Windows 凭据管理器托管，按需读取"
+                    : "由系统钥匙串托管，按需读取"}
                 </div>
                 {storageMode === "keychain" && systemStatus?.platform === "macos" && (
                   <label className="mt-2 inline-flex items-center gap-1.5 text-[11px] text-slate-700">
@@ -197,7 +197,7 @@ export function SettingsModal({
 
             <div>
               <label htmlFor="custom-fnox-path" className="block text-[11px] font-medium text-slate-700">
-                自定义 fnox 可执行文件路径（留空则自动探测）
+                自定义 fnox 路径（留空自动探测）
               </label>
               <input
                 id="custom-fnox-path"
@@ -217,7 +217,7 @@ export function SettingsModal({
             </div>
 
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] text-slate-600">当前空间配置体检</span>
+              <span className="text-[11px] text-slate-600">配置检查</span>
               <button
                 type="button"
                 disabled={checking}
@@ -252,7 +252,7 @@ export function SettingsModal({
 
             {providers.length > 0 && (
               <div className="space-y-1.5">
-                <div className="text-[11px] font-medium text-slate-600">已检测到的存储通道</div>
+                <div className="text-[11px] font-medium text-slate-600">存储通道</div>
                 <div className="space-y-1">
                   {providers.map((p) => (
                     <div

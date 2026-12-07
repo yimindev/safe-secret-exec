@@ -17,6 +17,7 @@ pub struct ParsedConfig {
     pub default_provider: Option<String>,
     pub providers: Vec<ProviderInfo>,
     pub secrets: Vec<SecretMetadata>,
+    pub raw_values: BTreeMap<String, String>,
     pub audit_enabled: Option<bool>,
     pub audit_path: Option<String>,
 }
@@ -183,12 +184,18 @@ fn parse_secrets_table(
     source_path: &str,
     source_kind: &str,
     out: &mut Vec<SecretMetadata>,
+    raw_values: &mut BTreeMap<String, String>,
 ) {
     let Some(table) = item_as_table(secrets_item) else {
         return;
     };
     for (key, item) in table.iter() {
-        // NEVER expose `value` ciphertext/raw value in metadata view.
+        // NEVER expose ciphertext/remote `value` in SecretMetadata here;
+        // fnox_cli resolves provider types across the config hierarchy and only populates
+        // `plain_value` for verified `plain` entries.
+        if let Some(raw_val) = item_field_str(item, "value") {
+            raw_values.insert(key.to_string(), raw_val);
+        }
         let provider = item_field_str(item, "provider");
         let description = item_field_str(item, "description");
         let if_missing = item_field_str(item, "if_missing");
@@ -207,6 +214,8 @@ fn parse_secrets_table(
             env_injectable,
             source_path: source_path.to_string(),
             source_kind: source_kind.to_string(),
+            is_plain: false,
+            plain_value: None,
         });
     }
 }
@@ -245,7 +254,13 @@ pub fn inspect_config_file(
     }
 
     if let Some(secrets_item) = doc.get("secrets") {
-        parse_secrets_table(secrets_item, &source_path, source_kind, &mut parsed.secrets);
+        parse_secrets_table(
+            secrets_item,
+            &source_path,
+            source_kind,
+            &mut parsed.secrets,
+            &mut parsed.raw_values,
+        );
     }
 
     if let Some(profiles_table) = doc.get("profiles").and_then(item_as_table) {
@@ -268,7 +283,13 @@ pub fn inspect_config_file(
                 );
             }
             if let Some(p_secrets) = p_table.get("secrets") {
-                parse_secrets_table(p_secrets, &source_path, source_kind, &mut parsed.secrets);
+                parse_secrets_table(
+                    p_secrets,
+                    &source_path,
+                    source_kind,
+                    &mut parsed.secrets,
+                    &mut parsed.raw_values,
+                );
             }
         }
     }
@@ -647,6 +668,25 @@ pub fn update_secret_metadata(
     atomic_write_file(path, &doc.to_string())
 }
 
+/// Ensures a `type = "plain"` provider exists in the global fnox config without modifying
+/// `default_provider` or losing existing comments/formatting.
+pub fn ensure_plain_provider(global_config_path: &Path) -> Result<String, String> {
+    let mut doc = load_or_create_doc(global_config_path)?;
+    if let Some(providers) = doc.get("providers").and_then(item_as_table) {
+        for (name, item) in providers.iter() {
+            if item_field_str(item, "type").as_deref() == Some("plain") {
+                return Ok(name.to_string());
+            }
+        }
+    }
+
+    let providers = ensure_subtable(doc.as_table_mut(), "providers");
+    let entry = ensure_subtable(providers, "plain");
+    write_provider_fields(entry, "plain", &BTreeMap::new());
+    atomic_write_file(global_config_path, &doc.to_string())?;
+    Ok("plain".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -759,6 +799,29 @@ DB_PASS = { provider = "age", value = "ciphertext_here", description = "old desc
         assert!(cfg2.contains("default_provider = \"keychain\""));
         assert!(cfg2.contains("touch_id = true"));
         assert!(cfg2.contains("[providers.age]"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_plain_provider_is_idempotent_and_preserves_comments() {
+        let dir = temp_dir("ensure_plain");
+        let cfg = dir.join("config.toml");
+        let initial = "# User header\ndefault_provider = \"age\"\n\n[providers.age]\ntype = \"age\"\nrecipients = [\"age1example\"]\n";
+        fs::write(&cfg, initial).unwrap();
+
+        let p1 = ensure_plain_provider(&cfg).unwrap();
+        assert_eq!(p1, "plain");
+        let after1 = fs::read_to_string(&cfg).unwrap();
+        assert!(after1.contains("# User header"));
+        assert!(after1.contains("default_provider = \"age\""));
+        assert!(after1.contains("[providers.plain]"));
+        assert!(after1.contains("type = \"plain\""));
+
+        let p2 = ensure_plain_provider(&cfg).unwrap();
+        assert_eq!(p2, "plain");
+        let after2 = fs::read_to_string(&cfg).unwrap();
+        assert_eq!(after1, after2);
 
         let _ = fs::remove_dir_all(&dir);
     }

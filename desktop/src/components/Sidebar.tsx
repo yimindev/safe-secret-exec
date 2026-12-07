@@ -46,9 +46,9 @@ export function Sidebar({
           isMac ? "" : "pt-3"
         }`}
       >
-        <nav aria-label="密钥空间">
+        <nav aria-label="工作空间">
           <div className="mb-2 flex items-center justify-between px-2">
-            <span className="text-[11px] font-medium text-slate-500">密钥空间</span>
+            <span className="text-[11px] font-medium text-slate-500">工作空间</span>
             <button
               type="button"
               onClick={onAddProject}
@@ -75,7 +75,7 @@ export function Sidebar({
               >
                 <Globe className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
                 <div className="min-w-0 flex-1">
-                  <div className="truncate">通用密钥</div>
+                  <div className="truncate">全局通用</div>
                   <div className="truncate text-[11px] text-slate-400">所有项目共享</div>
                 </div>
               </button>

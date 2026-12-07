@@ -99,7 +99,7 @@ function SecretsTable({
           const isCopied = copiedKey === s.key;
           const isLocalOnly = isProjectScope && s.sourceKind === "local";
           const inheritedBadge =
-            s.sourceKind === "global" ? "通用" : s.sourceKind === "inherited" ? "上级" : null;
+            s.sourceKind === "global" ? "全局" : s.sourceKind === "inherited" ? "上级" : null;
 
           return (
             <tr key={`${s.sourcePath}-${s.key}`} className="group align-top hover:bg-slate-50/80">
@@ -123,10 +123,19 @@ function SecretsTable({
                       {inheritedBadge}
                     </span>
                   )}
+                  {s.isPlain && (
+                    <span className="mt-0.5 shrink-0 rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 ring-1 ring-sky-200/80">
+                      明文
+                    </span>
+                  )}
                 </div>
               </td>
               <td className="border-b border-slate-100 px-3.5 py-2.5 group-last:border-b-0">
-                {isRevealed ? (
+                {s.isPlain && s.plainValue !== null ? (
+                  <code className="block max-h-28 overflow-y-auto break-all whitespace-pre-wrap rounded bg-slate-50 px-2 py-1 font-mono text-[11px] leading-relaxed text-slate-800 select-all">
+                    {s.plainValue}
+                  </code>
+                ) : isRevealed ? (
                   <code className="block max-h-28 overflow-y-auto break-all whitespace-pre-wrap rounded bg-slate-100 px-2 py-1 font-mono text-[11px] leading-relaxed text-slate-900 select-all">
                     {value}
                   </code>
@@ -146,25 +155,27 @@ function SecretsTable({
               </td>
               <td className="border-b border-slate-100 px-3.5 py-2.5 group-last:border-b-0">
                 <div className="flex items-center justify-end gap-0.5 whitespace-nowrap">
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => onRevealToggle(s)}
-                    aria-label={isRevealed ? `隐藏 ${s.key}` : `查看 ${s.key}`}
-                    className="inline-flex w-[50px] items-center justify-center gap-1 rounded-md py-1 text-[11px] text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
-                  >
-                    {isRevealed ? (
-                      <>
-                        <EyeOff className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                        隐藏
-                      </>
-                    ) : (
-                      <>
-                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                        查看
-                      </>
-                    )}
-                  </button>
+                  {!s.isPlain && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => onRevealToggle(s)}
+                      aria-label={isRevealed ? `隐藏 ${s.key}` : `查看 ${s.key}`}
+                      className="inline-flex w-[50px] items-center justify-center gap-1 rounded-md py-1 text-[11px] text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+                    >
+                      {isRevealed ? (
+                        <>
+                          <EyeOff className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                          隐藏
+                        </>
+                      ) : (
+                        <>
+                          <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                          查看
+                        </>
+                      )}
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={isBusy}
@@ -190,7 +201,7 @@ function SecretsTable({
                         type="button"
                         onClick={() => onOverride(s)}
                         aria-label={`在项目中覆盖 ${s.key}`}
-                        title="在当前项目中创建同名密钥以覆盖通用值"
+                        title="在当前项目中创建同名覆盖值，不影响全局"
                         className="rounded-md px-1.5 py-1 text-[11px] font-medium text-sky-700 hover:bg-sky-50"
                       >
                         覆盖
@@ -300,7 +311,10 @@ export function SecretsView({
   const handleCopy = async (secret: SecretMetadata) => {
     setBusyKey(secret.key);
     try {
-      const existing = revealed[secret.key];
+      const existing =
+        secret.isPlain && secret.plainValue !== null
+          ? secret.plainValue
+          : revealed[secret.key];
       const val = existing ?? (await api.revealSecret(scope, profile, secret.key));
       await navigator.clipboard.writeText(val);
       setCopiedKey(secret.key);
@@ -342,7 +356,8 @@ export function SecretsView({
   const matchesQuery = (s: SecretMetadata) =>
     !q ||
     s.key.toLowerCase().includes(q) ||
-    (s.description ?? "").toLowerCase().includes(q);
+    (s.description ?? "").toLowerCase().includes(q) ||
+    (s.isPlain && (s.plainValue ?? "").toLowerCase().includes(q));
 
   const filteredProject = projectSecrets.filter(matchesQuery);
   const filteredInherited = inheritedSecrets.filter(matchesQuery);
@@ -351,7 +366,7 @@ export function SecretsView({
   const hasInheritedSearchHit = hasQuery && filteredInherited.length > 0;
   const isInheritedOpen = inheritedExpanded || hasInheritedSearchHit;
   const hasNonGlobalInherited = inheritedSecrets.some((s) => s.sourceKind !== "global");
-  const inheritedTitle = hasNonGlobalInherited ? "继承的密钥（含通用）" : "继承自通用密钥";
+  const inheritedTitle = hasNonGlobalInherited ? "继承的条目（含全局）" : "继承自全局";
 
   const showInheritedDrawer =
     isProjectScope && inheritedSecrets.length > 0 && (!hasQuery || filteredInherited.length > 0);
@@ -370,7 +385,7 @@ export function SecretsView({
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-3">
         <search className="relative flex-1 min-w-[220px] max-w-md">
           <label htmlFor="secrets-search" className="sr-only">
-            搜索密钥
+            搜索条目
           </label>
           <Search
             className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
@@ -381,7 +396,7 @@ export function SecretsView({
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索名称或备注..."
+            placeholder="搜索..."
             autoCorrect="off"
             autoCapitalize="none"
             spellCheck={false}
@@ -408,7 +423,7 @@ export function SecretsView({
             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-emerald-700"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            添加密钥
+            新建
           </button>
         </div>
       </div>
@@ -417,27 +432,26 @@ export function SecretsView({
         isProjectScope && projectSecrets.length === 0 && !hasQuery ? (
           <div className="shrink-0 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-10 text-center">
             <KeyRound className="mx-auto h-8 w-8 text-slate-300" aria-hidden="true" />
-            <div className="mt-2.5 text-sm font-medium text-slate-700">当前项目暂无专属密钥</div>
+            <div className="mt-2.5 text-sm font-medium text-slate-700">暂无项目专属条目</div>
             <p className="mt-1 text-xs text-slate-500">
-              点击右上角「添加密钥」或「导入 .env」为此项目配置独立密钥。
-              {inheritedSecrets.length > 0 && (
-                <> 下方可展开查看本项目默认继承的 {inheritedSecrets.length} 条通用密钥。</>
-              )}
+              点击右上角「新建」或「导入 .env」开始
             </p>
           </div>
         ) : isProjectScope && hasQuery && filteredInherited.length > 0 ? (
           <div className="shrink-0 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-xs text-slate-600">
-            当前项目专属密钥中无匹配项，下方通用密钥中匹配到 {filteredInherited.length} 条。
+            当前项目无匹配，下方全局匹配到 {filteredInherited.length} 项
           </div>
         ) : (
           <div className="shrink-0 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-10 text-center">
             <KeyRound className="mx-auto h-8 w-8 text-slate-300" aria-hidden="true" />
             <div className="mt-2.5 text-sm font-medium text-slate-700">
-              {secrets.length === 0 ? "当前空间暂无密钥" : "没有匹配的密钥"}
+              {secrets.length === 0 ? "暂无内容" : "无匹配结果"}
             </div>
-            <p className="mt-1 text-xs text-slate-500">
-              点击右上角「添加密钥」或「导入 .env」即可开始，列表默认隐藏明文。
-            </p>
+            {secrets.length === 0 && (
+              <p className="mt-1 text-xs text-slate-500">
+                点击右上角「新建」或「导入 .env」开始
+              </p>
+            )}
           </div>
         )
       ) : (
@@ -449,12 +463,12 @@ export function SecretsView({
           <div
             tabIndex={0}
             role="region"
-            aria-label={isProjectScope ? "项目专属密钥列表" : "密钥列表"}
+            aria-label={isProjectScope ? "项目专属条目列表" : "条目列表"}
             className="min-h-0 flex-1 overflow-auto overscroll-none"
           >
             <SecretsTable
               items={filteredProject}
-              ariaLabel={isProjectScope ? "项目专属密钥列表" : "密钥列表"}
+              ariaLabel={isProjectScope ? "项目专属条目列表" : "条目列表"}
               isProjectScope={isProjectScope}
               revealed={revealed}
               busyKey={busyKey}
@@ -500,9 +514,6 @@ export function SecretsView({
               <span className="shrink-0 rounded-full bg-slate-200/70 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
                 {hasQuery ? `${filteredInherited.length}/${inheritedSecrets.length}` : inheritedSecrets.length}
               </span>
-              <span className="hidden truncate text-[11px] font-normal text-slate-400 sm:inline">
-                本项目默认可用，修改请前往通用密钥或在项目中覆盖
-              </span>
             </button>
 
             <button
@@ -510,7 +521,7 @@ export function SecretsView({
               onClick={onNavigateGlobal}
               className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-50"
             >
-              前往通用密钥
+              管理全局
               <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
             </button>
           </div>
@@ -586,17 +597,17 @@ export function SecretsView({
 
       <Modal
         open={Boolean(confirmDelete)}
-        title="确认移除密钥？"
+        title={confirmDelete?.isPlain ? "确认移除明文变量？" : "确认移除密钥？"}
         onClose={() => setConfirmDelete(null)}
         maxWidthClass="max-w-md"
       >
         <div className="space-y-4">
           <p className="text-xs leading-relaxed text-slate-600">
-            将从当前配置中移除{" "}
+            确定移除{" "}
             <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold text-slate-900">
               {confirmDelete?.key}
-            </code>
-            。
+            </code>{" "}
+            吗？
           </p>
           <div className="flex justify-end gap-2">
             <button
