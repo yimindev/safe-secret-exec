@@ -156,7 +156,7 @@ export function App() {
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
-      <div className="flex min-w-0 flex-1 flex-col bg-white">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white">
         <TopBar
           scope={scope}
           viewMode={viewMode}
@@ -168,11 +168,11 @@ export function App() {
           loading={loading}
         />
 
-        <main className="flex-1 overflow-y-auto overflow-x-hidden overscroll-none px-5 py-4">
+        <main className="flex min-h-0 flex-1 flex-col overflow-hidden px-5 py-4">
           {systemStatus && !systemStatus.fnoxFound && (
             <div
               role="alert"
-              className="mb-4 flex items-start justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-800"
+              className="mb-4 flex shrink-0 items-start justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-800"
             >
               <div className="flex items-start gap-2.5">
                 <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
@@ -205,7 +205,7 @@ export function App() {
           {errorBanner && (
             <div
               role="alert"
-              className="mb-4 flex items-start justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800"
+              className="mb-4 flex shrink-0 items-start justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800"
             >
               <div className="flex items-start gap-2">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
@@ -222,34 +222,36 @@ export function App() {
           )}
 
           {needsOnboarding ? (
-            <div className="mx-auto mt-12 max-w-md rounded-2xl border border-slate-200 bg-slate-50/70 p-8 text-center">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 ring-1 ring-emerald-200">
-                <ShieldCheck className="h-6 w-6" aria-hidden="true" />
-              </div>
-              <h2 className="mt-4 text-base font-semibold text-slate-900">
-                开始安全管理你的密钥
-              </h2>
-              <p className="mt-2 text-xs leading-relaxed text-slate-500">
-                默认使用本地加密文件保存，零外部依赖、无弹窗干扰，所有配置完全遵循{" "}
-                <code className="font-mono text-slate-700">fnox</code> 原生格式。
-              </p>
-              <div className="mt-6 flex flex-col gap-2.5">
-                <button
-                  type="button"
-                  disabled={settingUp}
-                  onClick={() => void handleQuickSetup("age", false)}
-                  className="rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
-                >
-                  {settingUp ? "正在初始化..." : "一键启用（本地加密文件）"}
-                </button>
-                <button
-                  type="button"
-                  disabled={settingUp}
-                  onClick={() => void handleQuickSetup("keychain", systemStatus?.platform === "macos")}
-                  className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs text-slate-600 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
-                >
-                  {isWindows ? "或改用 Windows 凭据管理器保存" : "或改用系统钥匙串保存"}
-                </button>
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-none">
+              <div className="mx-auto mt-12 max-w-md rounded-2xl border border-slate-200 bg-slate-50/70 p-8 text-center">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 ring-1 ring-emerald-200">
+                  <ShieldCheck className="h-6 w-6" aria-hidden="true" />
+                </div>
+                <h2 className="mt-4 text-base font-semibold text-slate-900">
+                  开始安全管理你的密钥
+                </h2>
+                <p className="mt-2 text-xs leading-relaxed text-slate-500">
+                  默认使用本地加密文件保存，零外部依赖、无弹窗干扰，所有配置完全遵循{" "}
+                  <code className="font-mono text-slate-700">fnox</code> 原生格式。
+                </p>
+                <div className="mt-6 flex flex-col gap-2.5">
+                  <button
+                    type="button"
+                    disabled={settingUp}
+                    onClick={() => void handleQuickSetup("age", false)}
+                    className="rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    {settingUp ? "正在初始化..." : "一键启用（本地加密文件）"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={settingUp}
+                    onClick={() => void handleQuickSetup("keychain", systemStatus?.platform === "macos")}
+                    className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs text-slate-600 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
+                  >
+                    {isWindows ? "或改用 Windows 凭据管理器保存" : "或改用系统钥匙串保存"}
+                  </button>
+                </div>
               </div>
             </div>
           ) : viewMode === "audit" ? (
@@ -261,6 +263,7 @@ export function App() {
               secrets={secrets}
               providers={providers}
               onRefresh={refreshCurrent}
+              onNavigateGlobal={() => handleSelectScope({ kind: "global" })}
               onError={setErrorBanner}
             />
           )}

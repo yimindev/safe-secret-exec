@@ -16,6 +16,7 @@ interface SecretModalProps {
   profile: string;
   providers: ProviderInfo[];
   editingSecret: SecretMetadata | null;
+  overrideSecret?: SecretMetadata | null;
   onSaveValue: (req: SetSecretRequest) => Promise<void>;
   onUpdateMeta: (
     sourcePath: string,
@@ -34,16 +35,21 @@ export function SecretModal({
   profile,
   providers,
   editingSecret,
+  overrideSecret = null,
   onSaveValue,
   onUpdateMeta,
 }: SecretModalProps) {
-  const isEdit = Boolean(editingSecret);
+  const isOverride = Boolean(overrideSecret);
+  const isEdit = Boolean(editingSecret) && !isOverride;
+  const activeSecret = overrideSecret ?? editingSecret;
   const defaultTarget: TargetConfigFile =
     scope.kind === "global"
       ? "global"
-      : editingSecret?.sourceKind === "local"
-        ? "project_local"
-        : "project_main";
+      : isOverride
+        ? "project_main"
+        : editingSecret?.sourceKind === "local"
+          ? "project_local"
+          : "project_main";
 
   const [key, setKey] = useState("");
   const [value, setValue] = useState("");
@@ -61,26 +67,28 @@ export function SecretModal({
   useEffect(() => {
     if (open) {
       const defProv = providers.find((p) => p.isDefault)?.name ?? providers[0]?.name ?? "";
-      setKey(editingSecret?.key ?? "");
+      setKey(activeSecret?.key ?? "");
       setValue("");
       setShowVal(false);
-      setDescription(editingSecret?.description ?? "");
+      setDescription(activeSecret?.description ?? "");
       setTargetFile(
         scope.kind === "global"
           ? "global"
-          : editingSecret?.sourceKind === "local"
-            ? "project_local"
-            : "project_main",
+          : isOverride
+            ? "project_main"
+            : editingSecret?.sourceKind === "local"
+              ? "project_local"
+              : "project_main",
       );
-      setProvider(editingSecret?.provider ?? defProv);
-      setIfMissing(editingSecret?.ifMissing ?? "error");
+      setProvider(activeSecret?.provider ?? defProv);
+      setIfMissing(activeSecret?.ifMissing ?? "error");
       setErr(null);
     } else {
       // Wipe ephemeral in-memory secret input immediately when closed
       setValue("");
       setShowVal(false);
     }
-  }, [open, editingSecret, scope, providers]);
+  }, [open, editingSecret, overrideSecret, activeSecret, isOverride, scope, providers]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -114,7 +122,7 @@ export function SecretModal({
           provider: provider || null,
           description: description.trim() || null,
           ifMissing: ifMissing || null,
-          url: editingSecret?.url ?? null,
+          url: activeSecret?.url ?? null,
           defaultValue: null,
         });
       }
@@ -128,13 +136,24 @@ export function SecretModal({
     }
   };
 
+  const modalTitle = isOverride
+    ? `在项目中覆盖：${overrideSecret?.key}`
+    : isEdit
+      ? `编辑密钥：${editingSecret?.key}`
+      : "添加密钥";
+
   return (
-    <Modal
-      open={open}
-      title={isEdit ? `编辑密钥：${editingSecret?.key}` : "添加密钥"}
-      onClose={onClose}
-    >
+    <Modal open={open} title={modalTitle} onClose={onClose}>
       <form onSubmit={handleSubmit} className="space-y-4">
+        {isOverride && (
+          <div className="rounded-lg border border-sky-200 bg-sky-50/80 px-3 py-2 text-[11px] leading-relaxed text-sky-800">
+            此密钥当前继承自通用配置。保存后将在本项目的{" "}
+            <code className="font-mono">fnox.toml</code>（或{" "}
+            <code className="font-mono">fnox.local.toml</code>
+            ）中创建独立值，不影响通用配置及其他项目。
+          </div>
+        )}
+
         <div>
           <label htmlFor="secret-key" className="block text-xs font-medium text-slate-700">
             名称 <span className="text-rose-500">*</span>
@@ -143,8 +162,8 @@ export function SecretModal({
             id="secret-key"
             type="text"
             required
-            disabled={isEdit}
-            autoFocus={!isEdit}
+            disabled={isEdit || isOverride}
+            autoFocus={!isEdit && !isOverride}
             value={key}
             onChange={(e) => setKey(e.target.value)}
             placeholder="例如 OPENAI_API_KEY 或 GITHUB_TOKEN"
@@ -163,7 +182,7 @@ export function SecretModal({
             <input
               id="secret-value"
               type={showVal ? "text" : "password"}
-              autoFocus={isEdit}
+              autoFocus={isEdit || isOverride}
               autoComplete="off"
               autoCorrect="off"
               autoCapitalize="none"
@@ -171,7 +190,11 @@ export function SecretModal({
               value={value}
               onChange={(e) => setValue(e.target.value)}
               placeholder={
-                isEdit ? "留空则保持原值不变，仅更新备注" : "输入或粘贴密钥值"
+                isOverride
+                  ? "输入此项目专用的新密钥值"
+                  : isEdit
+                    ? "留空则保持原值不变，仅更新备注"
+                    : "输入或粘贴密钥值"
               }
               className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-3 pr-9 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-emerald-600"
             />
@@ -224,6 +247,11 @@ export function SecretModal({
               >
                 {scope.kind === "global" ? (
                   <option value="global">通用配置</option>
+                ) : isOverride ? (
+                  <>
+                    <option value="project_main">项目 (fnox.toml)</option>
+                    <option value="project_local">仅本机 (fnox.local.toml)</option>
+                  </>
                 ) : (
                   <>
                     <option value="project_main">项目 (fnox.toml)</option>
@@ -294,7 +322,13 @@ export function SecretModal({
             disabled={saving}
             className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
           >
-            {saving ? "保存中..." : isEdit ? "保存修改" : "保存密钥"}
+            {saving
+              ? "保存中..."
+              : isOverride
+                ? "保存项目覆盖"
+                : isEdit
+                  ? "保存修改"
+                  : "保存密钥"}
           </button>
         </div>
       </form>

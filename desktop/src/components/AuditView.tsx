@@ -82,8 +82,8 @@ export function AuditView({ scope, onError }: AuditViewProps) {
   };
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3">
+    <div className="flex min-h-0 flex-1 flex-col gap-4">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3">
         <div>
           <div className="text-xs font-semibold text-slate-900">访问日志开关</div>
           <div className="mt-0.5 text-[11px] text-slate-500">
@@ -101,7 +101,7 @@ export function AuditView({ scope, onError }: AuditViewProps) {
         </label>
       </div>
 
-      <search>
+      <search className="shrink-0">
         <form onSubmit={handleFilterSubmit} className="flex flex-wrap items-center gap-2.5">
           <div className="relative flex-1 min-w-[180px]">
             <label htmlFor="audit-secret-filter" className="sr-only">
@@ -148,7 +148,7 @@ export function AuditView({ scope, onError }: AuditViewProps) {
       </search>
 
       {entries.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-10 text-center">
+        <div className="shrink-0 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-10 text-center">
           <ScrollText className="mx-auto h-8 w-8 text-slate-300" aria-hidden="true" />
           <div className="mt-2.5 text-sm font-medium text-slate-700">暂无访问记录</div>
           <p className="mt-1 text-xs text-slate-500">
@@ -157,45 +157,65 @@ export function AuditView({ scope, onError }: AuditViewProps) {
           </p>
         </div>
       ) : (
-        <div className="overflow-x-auto overscroll-x-none rounded-xl border border-slate-200 bg-white shadow-xs">
-          <table className="w-full border-collapse text-left text-xs">
-            <caption className="sr-only">密钥访问记录</caption>
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-medium text-slate-500">
-                <th scope="col" className="px-3.5 py-2.5">时间</th>
-                <th scope="col" className="px-3.5 py-2.5">密钥名称</th>
-                <th scope="col" className="px-3.5 py-2.5">来源</th>
-                <th scope="col" className="px-3.5 py-2.5">动作</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {entries.map((entry, idx) => {
-                const info = formatCommandLabel(entry.command);
-                return (
-                  <tr key={`${entry.ts}-${entry.secret}-${idx}`} className="hover:bg-slate-50/80">
-                    <td className="whitespace-nowrap px-3.5 py-2.5 font-mono text-[11px] text-slate-500">
-                      {formatLocalTime(entry.ts)}
-                    </td>
-                    <td className="px-3.5 py-2.5 font-mono font-medium text-slate-900">
-                      {entry.secret}
-                    </td>
-                    <td className="px-3.5 py-2.5">
-                      <span
-                        className={`rounded px-2 py-0.5 text-[11px] font-medium ${
-                          info.isAi
-                            ? "bg-sky-50 text-sky-700 ring-1 ring-sky-200"
-                            : "bg-slate-100 text-slate-700"
-                        }`}
-                      >
-                        {info.source}
-                      </span>
-                    </td>
-                    <td className="px-3.5 py-2.5 text-slate-600">{info.action}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+        <div className="flex min-h-0 flex-initial flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label="密钥访问记录"
+            className="min-h-0 flex-1 overflow-auto overscroll-none"
+          >
+            <table className="w-full border-separate border-spacing-0 text-left text-xs">
+              <caption className="sr-only">密钥访问记录</caption>
+              <thead className="sticky top-0 z-10">
+                <tr className="text-[11px] font-medium text-slate-500">
+                  <th scope="col" className="border-b border-slate-200 bg-slate-50 px-3.5 py-2.5">
+                    时间
+                  </th>
+                  <th scope="col" className="border-b border-slate-200 bg-slate-50 px-3.5 py-2.5">
+                    密钥名称
+                  </th>
+                  <th scope="col" className="border-b border-slate-200 bg-slate-50 px-3.5 py-2.5">
+                    来源
+                  </th>
+                  <th scope="col" className="border-b border-slate-200 bg-slate-50 px-3.5 py-2.5">
+                    动作
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {entries.map((entry, idx) => {
+                  const info = formatCommandLabel(entry.command);
+                  return (
+                    <tr
+                      key={`${entry.ts}-${entry.secret}-${idx}`}
+                      className="group hover:bg-slate-50/80"
+                    >
+                      <td className="whitespace-nowrap border-b border-slate-100 px-3.5 py-2.5 font-mono text-[11px] text-slate-500 group-last:border-b-0">
+                        {formatLocalTime(entry.ts)}
+                      </td>
+                      <td className="border-b border-slate-100 px-3.5 py-2.5 font-mono font-medium text-slate-900 group-last:border-b-0">
+                        {entry.secret}
+                      </td>
+                      <td className="border-b border-slate-100 px-3.5 py-2.5 group-last:border-b-0">
+                        <span
+                          className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                            info.isAi
+                              ? "bg-sky-50 text-sky-700 ring-1 ring-sky-200"
+                              : "bg-slate-100 text-slate-700"
+                          }`}
+                        >
+                          {info.source}
+                        </span>
+                      </td>
+                      <td className="border-b border-slate-100 px-3.5 py-2.5 text-slate-600 group-last:border-b-0">
+                        {info.action}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
     </div>

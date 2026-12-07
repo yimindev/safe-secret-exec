@@ -38,7 +38,7 @@ export function TopBar({
   return (
     <header
       {...dragProps}
-      className="border-b border-slate-200/80 bg-white px-5 pb-3 pt-3.5"
+      className="shrink-0 border-b border-slate-200/80 bg-white px-5 pb-3 pt-3.5"
     >
       <div {...dragProps} className="flex items-center justify-between gap-3">
         <div {...dragProps} className="min-w-0">

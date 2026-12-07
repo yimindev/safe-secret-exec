@@ -1,10 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import {
+  ArrowUpRight,
   Check,
+  ChevronRight,
   Copy,
   Eye,
   EyeOff,
   FileUp,
+  Globe,
   KeyRound,
   Pencil,
   Plus,
@@ -30,7 +33,201 @@ interface SecretsViewProps {
   secrets: SecretMetadata[];
   providers: ProviderInfo[];
   onRefresh: () => Promise<void>;
+  onNavigateGlobal: () => void;
   onError: (msg: string) => void;
+}
+
+interface SecretsTableProps {
+  items: SecretMetadata[];
+  ariaLabel: string;
+  isProjectScope: boolean;
+  isInheritedSection?: boolean;
+  revealed: Record<string, string>;
+  busyKey: string | null;
+  copiedKey: string | null;
+  onRevealToggle: (secret: SecretMetadata) => void;
+  onCopy: (secret: SecretMetadata) => void;
+  onEdit?: (secret: SecretMetadata) => void;
+  onDelete?: (secret: SecretMetadata) => void;
+  onOverride?: (secret: SecretMetadata) => void;
+}
+
+function SecretsTable({
+  items,
+  ariaLabel,
+  isProjectScope,
+  isInheritedSection = false,
+  revealed,
+  busyKey,
+  copiedKey,
+  onRevealToggle,
+  onCopy,
+  onEdit,
+  onDelete,
+  onOverride,
+}: SecretsTableProps) {
+  return (
+    <table className="w-full table-fixed border-separate border-spacing-0 text-left text-xs">
+      <caption className="sr-only">{ariaLabel}</caption>
+      <colgroup>
+        <col className="w-[30%]" />
+        <col className="w-[28%]" />
+        <col className="w-[22%]" />
+        <col className="w-[172px]" />
+      </colgroup>
+      <thead className="sticky top-0 z-10">
+        <tr className="text-[11px] font-medium text-slate-500">
+          <th scope="col" className="border-b border-slate-200 bg-slate-50 px-3.5 py-2.5">
+            名称
+          </th>
+          <th scope="col" className="border-b border-slate-200 bg-slate-50 px-3.5 py-2.5">
+            值
+          </th>
+          <th scope="col" className="border-b border-slate-200 bg-slate-50 px-3.5 py-2.5">
+            备注
+          </th>
+          <th scope="col" className="border-b border-slate-200 bg-slate-50 px-3.5 py-2.5 text-right">
+            操作
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        {items.map((s) => {
+          const value = revealed[s.key];
+          const isRevealed = value !== undefined;
+          const isBusy = busyKey === s.key;
+          const isCopied = copiedKey === s.key;
+          const isLocalOnly = isProjectScope && s.sourceKind === "local";
+          const inheritedBadge =
+            s.sourceKind === "global" ? "通用" : s.sourceKind === "inherited" ? "上级" : null;
+
+          return (
+            <tr key={`${s.sourcePath}-${s.key}`} className="group align-top hover:bg-slate-50/80">
+              <td className="border-b border-slate-100 px-3.5 py-2.5 group-last:border-b-0">
+                <div className="flex items-start gap-1.5">
+                  <span
+                    title={s.key}
+                    className={`min-w-0 max-h-16 overflow-y-auto break-all font-mono font-medium leading-relaxed select-all ${
+                      isInheritedSection ? "text-slate-700" : "text-slate-900"
+                    }`}
+                  >
+                    {s.key}
+                  </span>
+                  {isLocalOnly && (
+                    <span className="mt-0.5 shrink-0 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-amber-200/80">
+                      仅本机
+                    </span>
+                  )}
+                  {isInheritedSection && inheritedBadge && (
+                    <span className="mt-0.5 shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                      {inheritedBadge}
+                    </span>
+                  )}
+                </div>
+              </td>
+              <td className="border-b border-slate-100 px-3.5 py-2.5 group-last:border-b-0">
+                {isRevealed ? (
+                  <code className="block max-h-28 overflow-y-auto break-all whitespace-pre-wrap rounded bg-slate-100 px-2 py-1 font-mono text-[11px] leading-relaxed text-slate-900 select-all">
+                    {value}
+                  </code>
+                ) : (
+                  <span
+                    aria-label="已隐藏"
+                    className="font-mono tracking-widest text-slate-400 select-none"
+                  >
+                    ••••••••••••
+                  </span>
+                )}
+              </td>
+              <td className="border-b border-slate-100 px-3.5 py-2.5 group-last:border-b-0">
+                <span className="line-clamp-2 break-words text-slate-600">
+                  {s.description ?? <span className="text-slate-300">—</span>}
+                </span>
+              </td>
+              <td className="border-b border-slate-100 px-3.5 py-2.5 group-last:border-b-0">
+                <div className="flex items-center justify-end gap-0.5 whitespace-nowrap">
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => onRevealToggle(s)}
+                    aria-label={isRevealed ? `隐藏 ${s.key}` : `查看 ${s.key}`}
+                    className="inline-flex w-[50px] items-center justify-center gap-1 rounded-md py-1 text-[11px] text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+                  >
+                    {isRevealed ? (
+                      <>
+                        <EyeOff className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                        隐藏
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                        查看
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => onCopy(s)}
+                    aria-label={`复制 ${s.key}`}
+                    className="inline-flex w-[56px] items-center justify-center gap-1 rounded-md py-1 text-[11px] text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+                  >
+                    {isCopied ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                        已复制
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                        复制
+                      </>
+                    )}
+                  </button>
+                  {isInheritedSection ? (
+                    onOverride && (
+                      <button
+                        type="button"
+                        onClick={() => onOverride(s)}
+                        aria-label={`在项目中覆盖 ${s.key}`}
+                        title="在当前项目中创建同名密钥以覆盖通用值"
+                        className="rounded-md px-1.5 py-1 text-[11px] font-medium text-sky-700 hover:bg-sky-50"
+                      >
+                        覆盖
+                      </button>
+                    )
+                  ) : (
+                    <>
+                      {onEdit && (
+                        <button
+                          type="button"
+                          onClick={() => onEdit(s)}
+                          aria-label={`编辑 ${s.key}`}
+                          className="rounded-md p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                        >
+                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      )}
+                      {onDelete && (
+                        <button
+                          type="button"
+                          onClick={() => onDelete(s)}
+                          aria-label={`删除 ${s.key}`}
+                          className="rounded-md p-1 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
 }
 
 export function SecretsView({
@@ -39,6 +236,7 @@ export function SecretsView({
   secrets,
   providers,
   onRefresh,
+  onNavigateGlobal,
   onError,
 }: SecretsViewProps) {
   const [query, setQuery] = useState("");
@@ -48,8 +246,12 @@ export function SecretsView({
 
   const [secretModalOpen, setSecretModalOpen] = useState(false);
   const [editingSecret, setEditingSecret] = useState<SecretMetadata | null>(null);
+  const [overrideSecret, setOverrideSecret] = useState<SecretMetadata | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<SecretMetadata | null>(null);
+  const [inheritedExpanded, setInheritedExpanded] = useState(false);
+
+  const inheritedPanelId = useId();
 
   // Silent security hygiene: clear in-memory revealed values on blur, hidden tab, or scope/profile change.
   useEffect(() => {
@@ -71,6 +273,8 @@ export function SecretsView({
   useEffect(() => {
     setRevealed({});
     setCopiedKey(null);
+    setInheritedExpanded(false);
+    setOverrideSecret(null);
   }, [scope, profile]);
 
   const handleRevealToggle = async (secret: SecretMetadata) => {
@@ -126,18 +330,44 @@ export function SecretsView({
     }
   };
 
-  const filtered = secrets.filter((s) => {
-    const q = query.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      s.key.toLowerCase().includes(q) ||
-      (s.description ?? "").toLowerCase().includes(q)
-    );
-  });
+  const isProjectScope = scope.kind === "project";
+  const projectSecrets = isProjectScope
+    ? secrets.filter((s) => s.sourceKind !== "global" && s.sourceKind !== "inherited")
+    : secrets;
+  const inheritedSecrets = isProjectScope
+    ? secrets.filter((s) => s.sourceKind === "global" || s.sourceKind === "inherited")
+    : [];
+
+  const q = query.trim().toLowerCase();
+  const matchesQuery = (s: SecretMetadata) =>
+    !q ||
+    s.key.toLowerCase().includes(q) ||
+    (s.description ?? "").toLowerCase().includes(q);
+
+  const filteredProject = projectSecrets.filter(matchesQuery);
+  const filteredInherited = inheritedSecrets.filter(matchesQuery);
+
+  const hasQuery = q.length > 0;
+  const hasInheritedSearchHit = hasQuery && filteredInherited.length > 0;
+  const isInheritedOpen = inheritedExpanded || hasInheritedSearchHit;
+  const hasNonGlobalInherited = inheritedSecrets.some((s) => s.sourceKind !== "global");
+  const inheritedTitle = hasNonGlobalInherited ? "继承的密钥（含通用）" : "继承自通用密钥";
+
+  const showInheritedDrawer =
+    isProjectScope && inheritedSecrets.length > 0 && (!hasQuery || filteredInherited.length > 0);
+  const fewProject = filteredProject.length <= 4;
+  const fewInherited = filteredInherited.length <= 4;
+  const capInheritedHeight = isInheritedOpen && !fewInherited && filteredProject.length > 4;
+
+  const inheritedSectionClass = !isInheritedOpen || fewInherited
+    ? "shrink-0"
+    : capInheritedHeight
+      ? "min-h-[140px] max-h-[45%] flex-initial"
+      : "min-h-0 flex-initial";
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="flex min-h-0 flex-1 flex-col gap-3.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3">
         <search className="relative flex-1 min-w-[220px] max-w-md">
           <label htmlFor="secrets-search" className="sr-only">
             搜索密钥
@@ -172,6 +402,7 @@ export function SecretsView({
             type="button"
             onClick={() => {
               setEditingSecret(null);
+              setOverrideSecret(null);
               setSecretModalOpen(true);
             }}
             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-emerald-700"
@@ -182,153 +413,148 @@ export function SecretsView({
         </div>
       </div>
 
-      {filtered.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-10 text-center">
-          <KeyRound className="mx-auto h-8 w-8 text-slate-300" aria-hidden="true" />
-          <div className="mt-2.5 text-sm font-medium text-slate-700">
-            {secrets.length === 0 ? "当前空间暂无密钥" : "没有匹配的密钥"}
+      {filteredProject.length === 0 ? (
+        isProjectScope && projectSecrets.length === 0 && !hasQuery ? (
+          <div className="shrink-0 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-10 text-center">
+            <KeyRound className="mx-auto h-8 w-8 text-slate-300" aria-hidden="true" />
+            <div className="mt-2.5 text-sm font-medium text-slate-700">当前项目暂无专属密钥</div>
+            <p className="mt-1 text-xs text-slate-500">
+              点击右上角「添加密钥」或「导入 .env」为此项目配置独立密钥。
+              {inheritedSecrets.length > 0 && (
+                <> 下方可展开查看本项目默认继承的 {inheritedSecrets.length} 条通用密钥。</>
+              )}
+            </p>
           </div>
-          <p className="mt-1 text-xs text-slate-500">
-            点击右上角「添加密钥」或「导入 .env」即可开始，列表默认隐藏明文。
-          </p>
-        </div>
+        ) : isProjectScope && hasQuery && filteredInherited.length > 0 ? (
+          <div className="shrink-0 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-xs text-slate-600">
+            当前项目专属密钥中无匹配项，下方通用密钥中匹配到 {filteredInherited.length} 条。
+          </div>
+        ) : (
+          <div className="shrink-0 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-10 text-center">
+            <KeyRound className="mx-auto h-8 w-8 text-slate-300" aria-hidden="true" />
+            <div className="mt-2.5 text-sm font-medium text-slate-700">
+              {secrets.length === 0 ? "当前空间暂无密钥" : "没有匹配的密钥"}
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              点击右上角「添加密钥」或「导入 .env」即可开始，列表默认隐藏明文。
+            </p>
+          </div>
+        )
       ) : (
-        <div className="overflow-x-auto overscroll-x-none rounded-xl border border-slate-200 bg-white shadow-xs">
-          <table className="w-full table-fixed border-collapse text-left text-xs">
-            <caption className="sr-only">密钥列表</caption>
-            <colgroup>
-              <col className="w-[30%]" />
-              <col className="w-[28%]" />
-              <col className="w-[22%]" />
-              <col className="w-[164px]" />
-            </colgroup>
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-medium text-slate-500">
-                <th scope="col" className="px-3.5 py-2.5">名称</th>
-                <th scope="col" className="px-3.5 py-2.5">值</th>
-                <th scope="col" className="px-3.5 py-2.5">备注</th>
-                <th scope="col" className="px-3.5 py-2.5 text-right">操作</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {filtered.map((s) => {
-                const value = revealed[s.key];
-                const isRevealed = value !== undefined;
-                const isBusy = busyKey === s.key;
-                const isCopied = copiedKey === s.key;
-                const isInheritedGlobal = scope.kind === "project" && s.sourceKind === "global";
-                return (
-                  <tr key={`${s.sourcePath}-${s.key}`} className="align-top hover:bg-slate-50/80">
-                    <td className="px-3.5 py-2.5">
-                      <div className="flex items-start gap-1.5">
-                        <span
-                          title={s.key}
-                          className="min-w-0 max-h-16 overflow-y-auto break-all font-mono font-medium leading-relaxed text-slate-900 select-all"
-                        >
-                          {s.key}
-                        </span>
-                        {isInheritedGlobal && (
-                          <span className="mt-0.5 shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
-                            通用
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                    <td className="px-3.5 py-2.5">
-                      {isRevealed ? (
-                        <code className="block max-h-28 overflow-y-auto break-all whitespace-pre-wrap rounded bg-slate-100 px-2 py-1 font-mono text-[11px] leading-relaxed text-slate-900 select-all">
-                          {value}
-                        </code>
-                      ) : (
-                        <span
-                          aria-label="已隐藏"
-                          className="font-mono tracking-widest text-slate-400 select-none"
-                        >
-                          ••••••••••••
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-3.5 py-2.5">
-                      <span className="line-clamp-2 break-words text-slate-600">
-                        {s.description ?? <span className="text-slate-300">—</span>}
-                      </span>
-                    </td>
-                    <td className="px-3.5 py-2.5">
-                      <div className="flex items-center justify-end gap-0.5 whitespace-nowrap">
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void handleRevealToggle(s)}
-                          aria-label={isRevealed ? `隐藏 ${s.key}` : `查看 ${s.key}`}
-                          className="inline-flex w-[50px] items-center justify-center gap-1 rounded-md py-1 text-[11px] text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
-                        >
-                          {isRevealed ? (
-                            <>
-                              <EyeOff className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                              隐藏
-                            </>
-                          ) : (
-                            <>
-                              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                              查看
-                            </>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void handleCopy(s)}
-                          aria-label={`复制 ${s.key}`}
-                          className="inline-flex w-[56px] items-center justify-center gap-1 rounded-md py-1 text-[11px] text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
-                        >
-                          {isCopied ? (
-                            <>
-                              <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                              已复制
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                              复制
-                            </>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingSecret(s);
-                            setSecretModalOpen(true);
-                          }}
-                          aria-label={`编辑 ${s.key}`}
-                          className="rounded-md p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-                        >
-                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDelete(s)}
-                          aria-label={`删除 ${s.key}`}
-                          className="rounded-md p-1 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+        <div
+          className={`flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs ${
+            fewProject ? "shrink-0" : "min-h-[160px] flex-initial"
+          }`}
+        >
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label={isProjectScope ? "项目专属密钥列表" : "密钥列表"}
+            className="min-h-0 flex-1 overflow-auto overscroll-none"
+          >
+            <SecretsTable
+              items={filteredProject}
+              ariaLabel={isProjectScope ? "项目专属密钥列表" : "密钥列表"}
+              isProjectScope={isProjectScope}
+              revealed={revealed}
+              busyKey={busyKey}
+              copiedKey={copiedKey}
+              onRevealToggle={(s) => void handleRevealToggle(s)}
+              onCopy={(s) => void handleCopy(s)}
+              onEdit={(s) => {
+                setOverrideSecret(null);
+                setEditingSecret(s);
+                setSecretModalOpen(true);
+              }}
+              onDelete={(s) => setConfirmDelete(s)}
+            />
+          </div>
         </div>
+      )}
+
+      {showInheritedDrawer && (
+        <section
+          aria-label={inheritedTitle}
+          className={`flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs ${inheritedSectionClass}`}
+        >
+          <div
+            className={`flex shrink-0 items-center justify-between gap-2 bg-slate-50/90 px-3.5 py-2 ${
+              isInheritedOpen ? "border-b border-slate-200" : ""
+            }`}
+          >
+            <button
+              type="button"
+              aria-expanded={isInheritedOpen}
+              aria-controls={inheritedPanelId}
+              onClick={() => setInheritedExpanded((v) => !v)}
+              className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs font-medium text-slate-700 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-emerald-600"
+            >
+              <ChevronRight
+                className={`h-3.5 w-3.5 shrink-0 text-slate-500 transition-transform motion-reduce:transition-none ${
+                  isInheritedOpen ? "rotate-90" : ""
+                }`}
+                aria-hidden="true"
+              />
+              <Globe className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+              <span className="shrink-0">{inheritedTitle}</span>
+              <span className="shrink-0 rounded-full bg-slate-200/70 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                {hasQuery ? `${filteredInherited.length}/${inheritedSecrets.length}` : inheritedSecrets.length}
+              </span>
+              <span className="hidden truncate text-[11px] font-normal text-slate-400 sm:inline">
+                本项目默认可用，修改请前往通用密钥或在项目中覆盖
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onNavigateGlobal}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-50"
+            >
+              前往通用密钥
+              <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+            </button>
+          </div>
+
+          {isInheritedOpen && (
+            <div
+              id={inheritedPanelId}
+              tabIndex={0}
+              role="region"
+              aria-label={inheritedTitle}
+              className="min-h-0 flex-1 overflow-auto overscroll-none"
+            >
+              <SecretsTable
+                items={filteredInherited}
+                ariaLabel={inheritedTitle}
+                isProjectScope={isProjectScope}
+                isInheritedSection
+                revealed={revealed}
+                busyKey={busyKey}
+                copiedKey={copiedKey}
+                onRevealToggle={(s) => void handleRevealToggle(s)}
+                onCopy={(s) => void handleCopy(s)}
+                onOverride={(s) => {
+                  setEditingSecret(null);
+                  setOverrideSecret(s);
+                  setSecretModalOpen(true);
+                }}
+              />
+            </div>
+          )}
+        </section>
       )}
 
       <SecretModal
         open={secretModalOpen}
-        onClose={() => setSecretModalOpen(false)}
+        onClose={() => {
+          setSecretModalOpen(false);
+          setOverrideSecret(null);
+        }}
         scope={scope}
         profile={profile}
         providers={providers}
         editingSecret={editingSecret}
+        overrideSecret={overrideSecret}
         onSaveValue={async (req: SetSecretRequest) => {
           await api.setSecret(req);
           await onRefresh();
