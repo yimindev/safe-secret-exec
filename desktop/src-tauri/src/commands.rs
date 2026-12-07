@@ -79,12 +79,36 @@ pub fn quick_setup_global(
 }
 
 #[tauri::command]
-pub fn switch_default_storage(
+pub fn enable_builtin_provider(
     state: State<'_, AppState>,
     storage_mode: String,
     touch_id: bool,
+    set_default: bool,
 ) -> Result<SystemStatus, String> {
-    config_editor::quick_setup_global(&state.runner.global_config_dir(), &storage_mode, touch_id)?;
+    config_editor::configure_builtin_provider(
+        &state.runner.global_config_dir(),
+        &storage_mode,
+        touch_id,
+        set_default,
+    )?;
+    let custom = custom_fnox(&state)?;
+    Ok(state.runner.system_status(custom.as_deref()))
+}
+
+#[tauri::command]
+pub fn set_default_provider(
+    state: State<'_, AppState>,
+    source_path: Option<String>,
+    profile: String,
+    name: String,
+) -> Result<SystemStatus, String> {
+    let target = source_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| state.runner.global_config_file());
+    config_editor::set_default_provider(&target, &profile, &name)?;
     let custom = custom_fnox(&state)?;
     Ok(state.runner.system_status(custom.as_deref()))
 }

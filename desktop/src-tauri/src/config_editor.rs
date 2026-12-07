@@ -528,31 +528,77 @@ pub fn quick_setup_global(
     storage_mode: &str,
     touch_id: bool,
 ) -> Result<String, String> {
+    configure_builtin_provider(config_dir, storage_mode, touch_id, true)
+}
+
+fn find_provider_by_type(doc: &DocumentMut, target_type: &str) -> Option<(String, Option<String>)> {
+    let providers = doc.get("providers").and_then(item_as_table)?;
+    for (name, item) in providers.iter() {
+        if item_field_str(item, "type").as_deref() == Some(target_type) {
+            let service = item_field_str(item, "service");
+            return Some((name.to_string(), service));
+        }
+    }
+    None
+}
+
+pub fn configure_builtin_provider(
+    config_dir: &Path,
+    storage_mode: &str,
+    touch_id: bool,
+    set_default: bool,
+) -> Result<String, String> {
     fs::create_dir_all(config_dir)
         .map_err(|e| format!("Failed to create {}: {e}", config_dir.display()))?;
     let global_config = config_dir.join("config.toml");
     let mut doc = load_or_create_doc(&global_config)?;
 
+    let has_default = doc
+        .get("default_provider")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let should_set_default = set_default || !has_default;
+
     match storage_mode {
         "age" => {
-            let identity = generate_age_identity(config_dir)?;
-            set_top_level_key(&mut doc, "default_provider", Value::from("age"));
-            let providers = ensure_subtable(doc.as_table_mut(), "providers");
-            let entry = ensure_subtable(providers, "age");
-            let mut fields = BTreeMap::new();
-            fields.insert("recipients".into(), identity.public_recipient);
-            write_provider_fields(entry, "age", &fields);
+            let existing = find_provider_by_type(&doc, "age").map(|(n, _)| n);
+            let prov_name = existing.unwrap_or_else(|| "age".to_string());
+            if !doc
+                .get("providers")
+                .and_then(item_as_table)
+                .is_some_and(|t| t.contains_key(&prov_name))
+            {
+                let identity = generate_age_identity(config_dir)?;
+                let providers = ensure_subtable(doc.as_table_mut(), "providers");
+                let entry = ensure_subtable(providers, &prov_name);
+                let mut fields = BTreeMap::new();
+                fields.insert("recipients".into(), identity.public_recipient);
+                write_provider_fields(entry, "age", &fields);
+            }
+            if should_set_default {
+                set_top_level_key(&mut doc, "default_provider", Value::from(prov_name.as_str()));
+            }
         }
         "keychain" => {
-            set_top_level_key(&mut doc, "default_provider", Value::from("keychain"));
+            let (prov_name, existing_service) = find_provider_by_type(&doc, "keychain")
+                .unwrap_or_else(|| ("keychain".to_string(), None));
             let providers = ensure_subtable(doc.as_table_mut(), "providers");
-            let entry = ensure_subtable(providers, "keychain");
+            let entry = ensure_subtable(providers, &prov_name);
             let mut fields = BTreeMap::new();
-            fields.insert("service".into(), "fnox".into());
+            fields.insert(
+                "service".into(),
+                existing_service
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "fnox".into()),
+            );
             if touch_id {
                 fields.insert("touch_id".into(), "true".into());
             }
             write_provider_fields(entry, "keychain", &fields);
+            if should_set_default {
+                set_top_level_key(&mut doc, "default_provider", Value::from(prov_name.as_str()));
+            }
         }
         other => {
             return Err(format!("Unsupported default storage mode: {other}"));
@@ -577,6 +623,26 @@ pub fn quick_setup_global(
 
     atomic_write_file(&global_config, &doc.to_string())?;
     Ok(global_config.to_string_lossy().to_string())
+}
+
+pub fn set_default_provider(
+    config_path: &Path,
+    profile: &str,
+    name: &str,
+) -> Result<(), String> {
+    let cleaned = name.trim();
+    if cleaned.is_empty() {
+        return Err("Provider name cannot be empty.".into());
+    }
+    let mut doc = load_or_create_doc(config_path)?;
+    if profile == "default" || profile.is_empty() {
+        set_top_level_key(&mut doc, "default_provider", Value::from(cleaned));
+    } else {
+        let profiles = ensure_subtable(doc.as_table_mut(), "profiles");
+        let prof_table = ensure_subtable(profiles, profile);
+        prof_table["default_provider"] = toml_edit::value(cleaned);
+    }
+    atomic_write_file(config_path, &doc.to_string())
 }
 
 pub fn save_audit_config(
@@ -822,6 +888,34 @@ DB_PASS = { provider = "age", value = "ciphertext_here", description = "old desc
         assert_eq!(p2, "plain");
         let after2 = fs::read_to_string(&cfg).unwrap();
         assert_eq!(after1, after2);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn configure_builtin_provider_and_set_default_preserve_existing() {
+        let dir = temp_dir("builtin_provider");
+        quick_setup_global(&dir, "age", false).unwrap();
+        let cfg = dir.join("config.toml");
+
+        // Enabling keychain without set_default preserves default_provider = "age"
+        configure_builtin_provider(&dir, "keychain", true, false).unwrap();
+        let after_kc = fs::read_to_string(&cfg).unwrap();
+        assert!(after_kc.contains("default_provider = \"age\""));
+        assert!(after_kc.contains("[providers.keychain]"));
+        assert!(after_kc.contains("touch_id = true"));
+
+        // Toggling Touch ID off preserves default_provider = "age"
+        configure_builtin_provider(&dir, "keychain", false, false).unwrap();
+        let after_no_tid = fs::read_to_string(&cfg).unwrap();
+        assert!(after_no_tid.contains("default_provider = \"age\""));
+        assert!(!after_no_tid.contains("touch_id"));
+
+        // Explicit set_default_provider switches default_provider while keeping [providers.age]
+        set_default_provider(&cfg, "default", "keychain").unwrap();
+        let after_switch = fs::read_to_string(&cfg).unwrap();
+        assert!(after_switch.contains("default_provider = \"keychain\""));
+        assert!(after_switch.contains("[providers.age]"));
 
         let _ = fs::remove_dir_all(&dir);
     }

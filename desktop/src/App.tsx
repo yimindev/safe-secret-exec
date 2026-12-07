@@ -282,8 +282,13 @@ export function App() {
           setPrefs(updated);
           await loadBootstrap();
         }}
-        onSwitchStorage={async (mode, touchId) => {
-          const updatedStatus = await api.switchDefaultStorage(mode, touchId);
+        onEnableBuiltinProvider={async (mode, touchId, setDefault) => {
+          const updatedStatus = await api.enableBuiltinProvider(mode, touchId, setDefault);
+          setSystemStatus(updatedStatus);
+          await loadScopeData(scope, profile);
+        }}
+        onSetDefaultProvider={async (sourcePath, prof, name) => {
+          const updatedStatus = await api.setDefaultProvider(sourcePath, prof, name);
           setSystemStatus(updatedStatus);
           await loadScopeData(scope, profile);
         }}

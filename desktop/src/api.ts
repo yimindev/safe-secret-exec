@@ -30,8 +30,13 @@ export const api = {
 
   quickSetupGlobal: (storageMode: "age" | "keychain", touchId: boolean) =>
     invoke<string>("quick_setup_global", { storageMode, touchId }),
-  switchDefaultStorage: (storageMode: "age" | "keychain", touchId: boolean) =>
-    invoke<SystemStatus>("switch_default_storage", { storageMode, touchId }),
+  enableBuiltinProvider: (
+    storageMode: "age" | "keychain",
+    touchId: boolean,
+    setDefault: boolean,
+  ) => invoke<SystemStatus>("enable_builtin_provider", { storageMode, touchId, setDefault }),
+  setDefaultProvider: (sourcePath: string | null, profile: string, name: string) =>
+    invoke<SystemStatus>("set_default_provider", { sourcePath, profile, name }),
 
   getScopeOverview: (scope: ScopeTarget, profile: string) =>
     invoke<ScopeOverview>("get_scope_overview", { scope, profile }),
