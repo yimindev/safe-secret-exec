@@ -329,3 +329,4 @@ echo "Configured providers:"
 fnox --no-color provider list
 echo "Defined secrets (metadata only):"
 fnox --no-color list
+echo "Tip: You can add or import secrets via the 'fnox UI' desktop app (https://github.com/yimindev/safe-secret-exec), or run 'fnox set <KEY>' / 'fnox set -g <KEY>'."
