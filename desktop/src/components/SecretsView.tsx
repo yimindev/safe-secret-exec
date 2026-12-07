@@ -32,6 +32,7 @@ interface SecretsViewProps {
   profile: string;
   secrets: SecretMetadata[];
   providers: ProviderInfo[];
+  loading?: boolean;
   onRefresh: () => Promise<void>;
   onNavigateGlobal: () => void;
   onError: (msg: string) => void;
@@ -246,6 +247,7 @@ export function SecretsView({
   profile,
   secrets,
   providers,
+  loading = false,
   onRefresh,
   onNavigateGlobal,
   onError,
@@ -428,7 +430,33 @@ export function SecretsView({
         </div>
       </div>
 
-      {filteredProject.length === 0 ? (
+      {loading ? (
+        <div
+          aria-busy="true"
+          aria-label="加载中"
+          className="shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs"
+        >
+          <div className="grid grid-cols-[30%_28%_22%_1fr] border-b border-slate-200 bg-slate-50 px-3.5 py-2.5 text-[11px] font-medium text-slate-400">
+            <span>名称</span>
+            <span>值</span>
+            <span>备注</span>
+            <span className="text-right">操作</span>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {[0, 1, 2].map((i) => (
+              <div
+                key={i}
+                className="grid grid-cols-[30%_28%_22%_1fr] items-center gap-3 px-3.5 py-3 animate-pulse motion-reduce:animate-none"
+              >
+                <div className="h-3.5 w-2/3 rounded bg-slate-100" />
+                <div className="h-3.5 w-1/2 rounded bg-slate-100" />
+                <div className="h-3.5 w-3/4 rounded bg-slate-100" />
+                <div className="ml-auto h-3.5 w-16 rounded bg-slate-100" />
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : filteredProject.length === 0 ? (
         isProjectScope && projectSecrets.length === 0 && !hasQuery ? (
           <div className="shrink-0 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-10 text-center">
             <KeyRound className="mx-auto h-8 w-8 text-slate-300" aria-hidden="true" />
@@ -486,7 +514,7 @@ export function SecretsView({
         </div>
       )}
 
-      {showInheritedDrawer && (
+      {!loading && showInheritedDrawer && (
         <section
           aria-label={inheritedTitle}
           className={`flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs ${inheritedSectionClass}`}

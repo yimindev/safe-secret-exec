@@ -11,6 +11,7 @@ import type {
   ImportResult,
   ProviderInfo,
   ProviderTestResult,
+  ScopeBundle,
   ScopeOverview,
   ScopeTarget,
   SecretMetadata,
@@ -38,6 +39,8 @@ export const api = {
   setDefaultProvider: (sourcePath: string | null, profile: string, name: string) =>
     invoke<SystemStatus>("set_default_provider", { sourcePath, profile, name }),
 
+  loadScopeBundle: (scope: ScopeTarget, profile: string) =>
+    invoke<ScopeBundle>("load_scope_bundle", { scope, profile }),
   getScopeOverview: (scope: ScopeTarget, profile: string) =>
     invoke<ScopeOverview>("get_scope_overview", { scope, profile }),
   runCheck: (scope: ScopeTarget, profile: string) =>

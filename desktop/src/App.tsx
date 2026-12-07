@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, ShieldAlert, ShieldCheck } from "lucide-react";
 import { api } from "./api";
 import { AuditView } from "./components/AuditView";
@@ -9,6 +9,7 @@ import { TopBar } from "./components/TopBar";
 import type {
   AppPreferences,
   ProviderInfo,
+  ScopeBundle,
   ScopeOverview,
   ScopeTarget,
   SecretMetadata,
@@ -21,6 +22,12 @@ const DEFAULT_PREFS: AppPreferences = {
   customFnoxPath: null,
 };
 
+function scopeCacheKey(targetScope: ScopeTarget, targetProfile: string): string {
+  return targetScope.kind === "global"
+    ? `global::${targetProfile}`
+    : `project:${targetScope.path}::${targetProfile}`;
+}
+
 export function App() {
   const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
   const [prefs, setPrefs] = useState<AppPreferences>(DEFAULT_PREFS);
@@ -31,10 +38,16 @@ export function App() {
   const [overview, setOverview] = useState<ScopeOverview | null>(null);
   const [secrets, setSecrets] = useState<SecretMetadata[]>([]);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
+  const [loadedScopeKey, setLoadedScopeKey] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [settingUp, setSettingUp] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+
+  // Ephemeral RAM-only metadata cache & request sequence guard to prevent
+  // stale/empty-state flashes when switching between projects.
+  const scopeCacheRef = useRef<Map<string, ScopeBundle>>(new Map());
+  const requestSeqRef = useRef(0);
 
   const loadBootstrap = useCallback(async () => {
     try {
@@ -51,26 +64,38 @@ export function App() {
 
   const loadScopeData = useCallback(
     async (targetScope: ScopeTarget, targetProfile: string) => {
+      const key = scopeCacheKey(targetScope, targetProfile);
+      const seq = ++requestSeqRef.current;
+      const cached = scopeCacheRef.current.get(key);
+      if (cached) {
+        setOverview(cached.overview);
+        setSecrets(cached.secrets);
+        setProviders(cached.providers);
+        setLoadedScopeKey(key);
+      }
+
       setLoading(true);
       setErrorBanner(null);
       try {
-        const ov = await api.getScopeOverview(targetScope, targetProfile);
-        setOverview(ov);
-        if (ov.initialized) {
-          const [secList, provList] = await Promise.all([
-            api.listSecretsMetadata(targetScope, targetProfile),
-            api.listProviders(targetScope, targetProfile),
-          ]);
-          setSecrets(secList);
-          setProviders(provList);
-        } else {
+        const bundle = await api.loadScopeBundle(targetScope, targetProfile);
+        if (seq !== requestSeqRef.current) return;
+        scopeCacheRef.current.set(key, bundle);
+        setOverview(bundle.overview);
+        setSecrets(bundle.secrets);
+        setProviders(bundle.providers);
+        setLoadedScopeKey(key);
+      } catch (error) {
+        if (seq !== requestSeqRef.current) return;
+        setErrorBanner(String(error));
+        if (!cached) {
           setSecrets([]);
           setProviders([]);
         }
-      } catch (error) {
-        setErrorBanner(String(error));
+        setLoadedScopeKey(key);
       } finally {
-        setLoading(false);
+        if (seq === requestSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
     [],
@@ -110,6 +135,12 @@ export function App() {
     try {
       const updated = await api.removeProject(path);
       setPrefs(updated);
+      const prefix = `project:${path}::`;
+      for (const k of scopeCacheRef.current.keys()) {
+        if (k.startsWith(prefix)) {
+          scopeCacheRef.current.delete(k);
+        }
+      }
       if (scope.kind === "project" && scope.path === path) {
         setScope({ kind: "global" });
         setProfile("default");
@@ -137,6 +168,16 @@ export function App() {
     await Promise.all([loadBootstrap(), loadScopeData(scope, profile)]);
   };
 
+  const currentScopeKey = scopeCacheKey(scope, profile);
+  const cachedBundle =
+    loadedScopeKey !== currentScopeKey
+      ? scopeCacheRef.current.get(currentScopeKey) ?? null
+      : null;
+  const displayOverview = cachedBundle ? cachedBundle.overview : overview;
+  const displaySecrets = cachedBundle ? cachedBundle.secrets : secrets;
+  const displayProviders = cachedBundle ? cachedBundle.providers : providers;
+  const isScopeLoading = loadedScopeKey !== currentScopeKey && !cachedBundle;
+
   const isWindows = systemStatus?.platform === "windows";
   const needsOnboarding =
     systemStatus !== null &&
@@ -160,7 +201,7 @@ export function App() {
         <TopBar
           scope={scope}
           viewMode={viewMode}
-          overview={overview}
+          overview={displayOverview}
           profile={profile}
           platform={systemStatus?.platform}
           onChangeProfile={setProfile}
@@ -259,8 +300,9 @@ export function App() {
             <SecretsView
               scope={scope}
               profile={profile}
-              secrets={secrets}
-              providers={providers}
+              secrets={displaySecrets}
+              providers={displayProviders}
+              loading={isScopeLoading}
               onRefresh={refreshCurrent}
               onNavigateGlobal={() => handleSelectScope({ kind: "global" })}
               onError={setErrorBanner}
@@ -276,7 +318,7 @@ export function App() {
         profile={profile}
         preferences={prefs}
         systemStatus={systemStatus}
-        providers={providers}
+        providers={displayProviders}
         onSavePreferences={async (next) => {
           const updated = await api.updatePreferences(next);
           setPrefs(updated);

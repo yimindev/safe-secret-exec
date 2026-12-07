@@ -3,8 +3,8 @@ use crate::config_editor;
 use crate::fnox_cli::FnoxRunner;
 use crate::models::{
     AppPreferences, AuditConfig, AuditEntry, AuditQueryRequest, CheckReport, DotenvPreviewItem,
-    ImportDotenvRequest, ImportResult, ProviderInfo, ProviderTestResult, ScopeOverview,
-    ScopeTarget, SecretMetadata, SetSecretRequest, SystemStatus, TargetConfigFile,
+    ImportDotenvRequest, ImportResult, ProviderInfo, ProviderTestResult, ScopeBundle,
+    ScopeOverview, ScopeTarget, SecretMetadata, SetSecretRequest, SystemStatus, TargetConfigFile,
     UpdateSecretMetaRequest,
 };
 use std::path::PathBuf;
@@ -111,6 +111,18 @@ pub fn set_default_provider(
     config_editor::set_default_provider(&target, &profile, &name)?;
     let custom = custom_fnox(&state)?;
     Ok(state.runner.system_status(custom.as_deref()))
+}
+
+#[tauri::command]
+pub fn load_scope_bundle(
+    state: State<'_, AppState>,
+    scope: ScopeTarget,
+    profile: String,
+) -> Result<ScopeBundle, String> {
+    let custom = custom_fnox(&state)?;
+    state
+        .runner
+        .load_scope_bundle(custom.as_deref(), &scope, &profile)
 }
 
 #[tauri::command]

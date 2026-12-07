@@ -44,6 +44,12 @@ export interface ScopeOverview {
   providerCount: number;
 }
 
+export interface ScopeBundle {
+  overview: ScopeOverview;
+  secrets: SecretMetadata[];
+  providers: ProviderInfo[];
+}
+
 export interface SecretMetadata {
   key: string;
   provider: string | null;

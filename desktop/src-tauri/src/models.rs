@@ -68,6 +68,14 @@ pub struct ScopeOverview {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ScopeBundle {
+    pub overview: ScopeOverview,
+    pub secrets: Vec<SecretMetadata>,
+    pub providers: Vec<ProviderInfo>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SecretMetadata {
     pub key: String,
     pub provider: Option<String>,

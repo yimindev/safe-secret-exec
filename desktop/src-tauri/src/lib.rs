@@ -36,6 +36,7 @@ pub fn run() {
             commands::quick_setup_global,
             commands::enable_builtin_provider,
             commands::set_default_provider,
+            commands::load_scope_bundle,
             commands::get_scope_overview,
             commands::run_check,
             commands::list_secrets_metadata,

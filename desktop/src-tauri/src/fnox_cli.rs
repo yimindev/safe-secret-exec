@@ -2,7 +2,8 @@ use crate::config_editor;
 use crate::models::{
     AuditConfig, AuditEntry, AuditQueryRequest, CheckReport, DotenvPreviewItem,
     ImportDotenvRequest, ImportResult, ProfileSummary, ProviderInfo, ProviderTestResult,
-    ScopeOverview, ScopeTarget, SecretMetadata, SetSecretRequest, SystemStatus, TargetConfigFile,
+    ScopeBundle, ScopeOverview, ScopeTarget, SecretMetadata, SetSecretRequest, SystemStatus,
+    TargetConfigFile,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -344,12 +345,12 @@ impl FnoxRunner {
         }
     }
 
-    pub fn scope_overview(
+    pub fn load_scope_bundle(
         &self,
         custom_bin: Option<&str>,
         scope: &ScopeTarget,
         profile: &str,
-    ) -> Result<ScopeOverview, String> {
+    ) -> Result<ScopeBundle, String> {
         let cwd = self.resolve_scope_cwd(scope)?;
         let prof = if profile.trim().is_empty() {
             "default"
@@ -371,16 +372,20 @@ impl FnoxRunner {
         };
 
         if !initialized {
-            return Ok(ScopeOverview {
-                initialized: false,
-                active_profile: prof.to_string(),
-                default_provider: None,
-                profiles: vec![ProfileSummary {
-                    name: "default".into(),
+            return Ok(ScopeBundle {
+                overview: ScopeOverview {
+                    initialized: false,
+                    active_profile: prof.to_string(),
+                    default_provider: None,
+                    profiles: vec![ProfileSummary {
+                        name: "default".into(),
+                        secret_count: 0,
+                    }],
                     secret_count: 0,
-                }],
-                secret_count: 0,
-                provider_count: 0,
+                    provider_count: 0,
+                },
+                secrets: Vec::new(),
+                providers: Vec::new(),
             });
         }
 
@@ -402,21 +407,38 @@ impl FnoxRunner {
             });
         }
 
-        let secrets = self.list_secrets_metadata(custom_bin, scope, prof)?;
         let providers = self.list_providers(custom_bin, scope, prof)?;
+        let secrets =
+            self.list_secrets_metadata_with_providers(custom_bin, scope, prof, &providers)?;
         let default_provider = providers
             .iter()
             .find(|p| p.is_default)
             .map(|p| p.name.clone());
 
-        Ok(ScopeOverview {
+        let overview = ScopeOverview {
             initialized: true,
             active_profile: prof.to_string(),
             default_provider,
             profiles,
             secret_count: secrets.len(),
             provider_count: providers.len(),
+        };
+
+        Ok(ScopeBundle {
+            overview,
+            secrets,
+            providers,
         })
+    }
+
+    pub fn scope_overview(
+        &self,
+        custom_bin: Option<&str>,
+        scope: &ScopeTarget,
+        profile: &str,
+    ) -> Result<ScopeOverview, String> {
+        self.load_scope_bundle(custom_bin, scope, profile)
+            .map(|b| b.overview)
     }
 
     pub fn list_secrets_metadata(
@@ -425,12 +447,25 @@ impl FnoxRunner {
         scope: &ScopeTarget,
         profile: &str,
     ) -> Result<Vec<SecretMetadata>, String> {
-        let cwd = self.resolve_scope_cwd(scope)?;
         let prof = if profile.trim().is_empty() {
             "default"
         } else {
             profile.trim()
         };
+        let effective_providers = self
+            .list_providers(custom_bin, scope, prof)
+            .unwrap_or_default();
+        self.list_secrets_metadata_with_providers(custom_bin, scope, prof, &effective_providers)
+    }
+
+    fn list_secrets_metadata_with_providers(
+        &self,
+        custom_bin: Option<&str>,
+        scope: &ScopeTarget,
+        prof: &str,
+        effective_providers: &[ProviderInfo],
+    ) -> Result<Vec<SecretMetadata>, String> {
+        let cwd = self.resolve_scope_cwd(scope)?;
         let global_file = self.global_config_file();
 
         let args = build_profile_args(scope, prof, &["env", "--json", "--describe"]);
@@ -449,9 +484,6 @@ impl FnoxRunner {
         let described: EnvDescribeJson = serde_json::from_str(out.stdout.trim())
             .map_err(|e| format!("Failed to parse fnox env --describe output: {e}"))?;
 
-        let effective_providers = self
-            .list_providers(custom_bin, scope, prof)
-            .unwrap_or_default();
         let provider_types: BTreeMap<String, String> = effective_providers
             .iter()
             .map(|p| (p.name.clone(), p.provider_type.clone()))
