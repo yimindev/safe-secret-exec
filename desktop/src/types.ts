@@ -18,6 +18,7 @@ export interface AppPreferences {
 }
 
 export interface SystemStatus {
+  appVersion: string;
   fnoxFound: boolean;
   fnoxPath: string | null;
   fnoxVersion: string | null;

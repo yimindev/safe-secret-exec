@@ -36,6 +36,7 @@ pub struct AppPreferences {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemStatus {
+    pub app_version: String,
     pub fnox_found: bool,
     pub fnox_path: Option<String>,
     pub fnox_version: Option<String>,

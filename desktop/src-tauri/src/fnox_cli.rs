@@ -332,6 +332,7 @@ impl FnoxRunner {
         };
 
         SystemStatus {
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
             fnox_found,
             fnox_path,
             fnox_version,

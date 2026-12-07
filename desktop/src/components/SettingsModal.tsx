@@ -384,6 +384,12 @@ export function SettingsModal({
           <div className="mt-3 space-y-3 border-t border-slate-200 pt-3">
             <div className="space-y-1 text-[11px] text-slate-600">
               <div className="flex justify-between gap-2">
+                <span>应用版本:</span>
+                <span className="font-mono text-slate-900">
+                  v{systemStatus?.appVersion ?? "0.1.0"}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
                 <span>fnox 引擎:</span>
                 <span className="font-mono text-slate-900">
                   {systemStatus?.fnoxVersion ?? "未检测到"}
@@ -476,7 +482,10 @@ export function SettingsModal({
           </div>
         )}
 
-        <div className="flex justify-end pt-1">
+        <div className="flex items-center justify-between pt-1">
+          <span className="font-mono text-[11px] text-slate-400">
+            fnox UI v{systemStatus?.appVersion ?? "0.1.0"}
+          </span>
           <button
             type="button"
             onClick={onClose}
