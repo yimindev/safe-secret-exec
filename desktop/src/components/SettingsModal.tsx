@@ -390,7 +390,7 @@ export function SettingsModal({
               <div className="flex justify-between gap-2">
                 <span>应用版本:</span>
                 <span className="font-mono text-slate-900">
-                  v{systemStatus?.appVersion ?? "0.1.0"}
+                  v{systemStatus?.appVersion ?? "0.2.0"}
                 </span>
               </div>
               <div className="flex justify-between gap-2">
@@ -523,7 +523,7 @@ export function SettingsModal({
 
         <div className="flex items-center justify-between pt-1">
           <span className="font-mono text-[11px] text-slate-400">
-            fnox UI v{systemStatus?.appVersion ?? "0.1.0"}
+            fnox UI v{systemStatus?.appVersion ?? "0.2.0"}
           </span>
           <button
             type="button"
