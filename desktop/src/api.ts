@@ -9,6 +9,7 @@ import type {
   DotenvPreviewItem,
   ImportDotenvRequest,
   ImportResult,
+  InstallCliResult,
   ProviderInfo,
   ProviderTestResult,
   ScopeBundle,
@@ -23,6 +24,7 @@ import type {
 
 export const api = {
   getSystemStatus: () => invoke<SystemStatus>("get_system_status"),
+  installBundledCli: () => invoke<InstallCliResult>("install_bundled_cli"),
   getPreferences: () => invoke<AppPreferences>("get_preferences"),
   updatePreferences: (preferences: AppPreferences) =>
     invoke<AppPreferences>("update_preferences", { preferences }),

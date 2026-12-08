@@ -9,28 +9,13 @@ on:
 permissions:
   contents: write
 
+env:
+  FNOX_VERSION: "1.52.0"
+
 jobs:
-  publish-tauri:
-    name: Build (${{ matrix.label }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: macOS Apple Silicon
-            platform: macos-latest
-            rust_target: aarch64-apple-darwin
-            args: "--target aarch64-apple-darwin"
-          - label: macOS Intel
-            platform: macos-latest
-            rust_target: x86_64-apple-darwin
-            args: "--target x86_64-apple-darwin"
-          - label: Windows x64
-            platform: windows-latest
-            rust_target: x86_64-pc-windows-msvc
-            args: ""
-
-    runs-on: ${{ matrix.platform }}
-
+  build-macos:
+    name: Build (macOS Apple Silicon + Intel)
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -46,7 +31,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.rust_target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - uses: swatinem/rust-cache@v2
         with:
@@ -58,46 +43,180 @@ jobs:
       - name: Typecheck frontend
         run: pnpm --dir desktop run typecheck
 
-      - name: Build and upload Tauri bundles
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build macOS Lite & Full DMGs
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")
+          mkdir -p release-artifacts
+
+          build_arch() {
+            local TRIPLE="$1"
+            local ARCH="$2"
+            local DMG_DIR="desktop/src-tauri/target/${TRIPLE}/release/bundle/dmg"
+
+            # 1. Lite (UI only)
+            rm -rf desktop/src-tauri/binaries "$DMG_DIR"
+            pnpm --dir desktop tauri build --target "$TRIPLE" --ci
+            local LITE_DMG
+            LITE_DMG=$(find "$DMG_DIR" -maxdepth 1 -name '*.dmg' | head -n 1)
+            cp "$LITE_DMG" "release-artifacts/fnox-UI_${VERSION}_${ARCH}-lite.dmg"
+
+            # 2. Full (bundled fnox sidecar)
+            mkdir -p desktop/src-tauri/binaries /tmp/fnox-dl
+            rm -rf /tmp/fnox-dl/*
+            curl -fsSL "https://github.com/jdx/fnox/releases/download/v${FNOX_VERSION}/fnox-${TRIPLE}.tar.gz" -o /tmp/fnox-dl/fnox.tar.gz
+            tar -xzf /tmp/fnox-dl/fnox.tar.gz -C /tmp/fnox-dl
+            local FNOX_BIN
+            FNOX_BIN=$(find /tmp/fnox-dl -type f -name 'fnox' | head -n 1)
+            if [[ -z "$FNOX_BIN" ]]; then
+              echo "Failed to locate extracted fnox binary for $TRIPLE" >&2
+              exit 1
+            fi
+            cp "$FNOX_BIN" "desktop/src-tauri/binaries/fnox-${TRIPLE}"
+            chmod +x "desktop/src-tauri/binaries/fnox-${TRIPLE}"
+
+            rm -rf "$DMG_DIR"
+            pnpm --dir desktop tauri build --target "$TRIPLE" --config src-tauri/tauri.bundled.conf.json --ci
+            local FULL_DMG
+            FULL_DMG=$(find "$DMG_DIR" -maxdepth 1 -name '*.dmg' | head -n 1)
+            cp "$FULL_DMG" "release-artifacts/fnox-UI_${VERSION}_${ARCH}-full.dmg"
+
+            rm -rf desktop/src-tauri/binaries
+          }
+
+          build_arch "aarch64-apple-darwin" "aarch64"
+          build_arch "x86_64-apple-darwin" "x64"
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
         with:
-          projectPath: desktop
-          tagName: v__VERSION__
-          releaseName: "fnox UI v__VERSION__"
-          releaseBody: |
-            ### Downloads
+          name: release-macos
+          path: release-artifacts/*.dmg
 
-            - **macOS (Apple Silicon / Intel)**: Download the `.dmg` installer matching your Mac (`aarch64` for M1–M4, `x64` for Intel).
-              > If macOS Gatekeeper reports that the unsigned app cannot be verified after moving to Applications, run:
-              > ```bash
-              > xattr -cr "/Applications/fnox UI.app"
-              > ```
-            - **Windows (x64)**: Download and run the `.exe` NSIS installer (Chinese / English).
+  build-windows:
+    name: Build (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
 
-            ### Prerequisite (`fnox` CLI)
-            `fnox UI` is a thin desktop wrapper around [`fnox`](https://fnox.jdx.dev):
-            - **macOS**: `brew install fnox`
-            - **Windows**: `winget install jdx.fnox` or `scoop install fnox`
-          releaseDraft: true
-          prerelease: false
-          args: ${{ matrix.args }}
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+          cache-dependency-path: desktop/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "desktop/src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: pnpm --dir desktop install --frozen-lockfile
+
+      - name: Typecheck frontend
+        run: pnpm --dir desktop run typecheck
+
+      - name: Build Windows Lite & Full installers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = node -p "require('./desktop/src-tauri/tauri.conf.json').version"
+          $triple = "x86_64-pc-windows-msvc"
+          $nsisDir = "desktop/src-tauri/target/$triple/release/bundle/nsis"
+          New-Item -ItemType Directory -Force -Path "release-artifacts" | Out-Null
+
+          # 1. Lite (UI only)
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "desktop/src-tauri/binaries", $nsisDir
+          pnpm --dir desktop tauri build --target $triple --ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $liteExe = Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $liteExe) { throw "Lite setup.exe not found" }
+          Copy-Item $liteExe.FullName "release-artifacts/fnox-UI_${version}_x64-lite-setup.exe"
+
+          # 2. Full (bundled fnox.exe sidecar)
+          New-Item -ItemType Directory -Force -Path "desktop/src-tauri/binaries", "tmp-fnox-dl" | Out-Null
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "tmp-fnox-dl/*"
+          $zipPath = "tmp-fnox-dl/fnox.zip"
+          Invoke-WebRequest -Uri "https://github.com/jdx/fnox/releases/download/v$env:FNOX_VERSION/fnox-$triple.zip" -OutFile $zipPath
+          Expand-Archive -Path $zipPath -DestinationPath "tmp-fnox-dl/extract" -Force
+          $fnoxExe = Get-ChildItem -Path "tmp-fnox-dl/extract" -Recurse -Filter "fnox.exe" | Select-Object -First 1
+          if (-not $fnoxExe) { throw "Extracted fnox.exe not found" }
+          Copy-Item $fnoxExe.FullName "desktop/src-tauri/binaries/fnox-$triple.exe"
+
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $nsisDir
+          pnpm --dir desktop tauri build --target $triple --config src-tauri/tauri.bundled.conf.json --ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $fullExe = Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $fullExe) { throw "Full setup.exe not found" }
+          Copy-Item $fullExe.FullName "release-artifacts/fnox-UI_${version}_x64-full-setup.exe"
+
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "desktop/src-tauri/binaries", "tmp-fnox-dl"
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: release-artifacts/*.exe
 
   publish-release:
     name: Publish Release
-    needs: publish-tauri
+    needs: [build-macos, build-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Publish draft release
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate checksums & publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           if [[ "${{ github.ref_type }}" == "tag" ]]; then
             TAG="${{ github.ref_name }}"
           else
             VERSION=$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")
             TAG="v${VERSION}"
           fi
-          gh release edit "$TAG" --repo "${{ github.repository }}" --draft=false
+
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+
+          cat <<EOF > release-notes.md
+          ### 下载说明（提供完整版与纯 UI 轻量版）
+
+          - **完整版 \`*-full.*\`（推荐 / 企业内网离线即用）**：已内置 \`fnox v${FNOX_VERSION}\`，下载单个安装包即可离线使用；打开应用后可在提示条或「设置 -> 高级设置」中一键安装 \`fnox\` 到命令行 PATH。
+            - **macOS Apple Silicon (M1–M4)**：\`fnox-UI_*_aarch64-full.dmg\`
+            - **macOS Intel**：\`fnox-UI_*_x64-full.dmg\`
+            - **Windows (x64)**：\`fnox-UI_*_x64-full-setup.exe\`
+          - **纯 UI 轻量版 \`*-lite.*\`（约 2 MB）**：仅包含 \`fnox UI\` 桌面壳，适合本机已安装 \`fnox\` CLI 的用户。
+            - **macOS Apple Silicon (M1–M4)**：\`fnox-UI_*_aarch64-lite.dmg\`
+            - **macOS Intel**：\`fnox-UI_*_x64-lite.dmg\`
+            - **Windows (x64)**：\`fnox-UI_*_x64-lite-setup.exe\`
+
+          > **macOS 首次打开提示**：当前安装包未签名，拖入「应用程序」后如遇系统拦截，请在终端运行：
+          > \`\`\`bash
+          > xattr -cr "/Applications/fnox UI.app"
+          > \`\`\`
+
+          ### 若选择纯 UI 轻量版，如何单独安装 \`fnox\` CLI？
+          - **macOS**：\`brew install fnox\`
+          - **Windows**：\`mise use -g fnox\`（如未安装 mise，可先 \`winget install jdx.mise\`），或从 [jdx/fnox Releases](https://github.com/jdx/fnox/releases) 下载 \`fnox-x86_64-pc-windows-msvc.zip\` 解压加入 \`PATH\`
+          EOF
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --repo "${{ github.repository }}" --clobber
+            gh release edit "$TAG" --repo "${{ github.repository }}" --draft=false --title "fnox UI $TAG" --notes-file release-notes.md
+          else
+            gh release create "$TAG" release-assets/* --repo "${{ github.repository }}" --title "fnox UI $TAG" --notes-file release-notes.md
+          fi

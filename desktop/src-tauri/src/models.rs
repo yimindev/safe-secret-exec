@@ -40,6 +40,8 @@ pub struct SystemStatus {
     pub fnox_found: bool,
     pub fnox_path: Option<String>,
     pub fnox_version: Option<String>,
+    pub bundled_fnox_path: Option<String>,
+    pub cli_in_path: bool,
     pub global_config_dir: String,
     pub global_config_file: String,
     pub global_config_exists: bool,
@@ -47,6 +49,13 @@ pub struct SystemStatus {
     pub keychain_touch_id: bool,
     pub platform: String,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallCliResult {
+    pub message: String,
+    pub status: SystemStatus,
 }
 
 #[derive(Debug, Clone, Serialize)]

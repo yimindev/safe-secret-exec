@@ -36,6 +36,7 @@ interface SettingsModalProps {
     profile: string,
     name: string,
   ) => Promise<void>;
+  onInstallBundledCli?: () => Promise<string>;
   onRefresh: () => Promise<void>;
 }
 
@@ -50,6 +51,7 @@ export function SettingsModal({
   onSavePreferences,
   onEnableBuiltinProvider,
   onSetDefaultProvider,
+  onInstallBundledCli,
   onRefresh,
 }: SettingsModalProps) {
   const [customFnoxPath, setCustomFnoxPath] = useState("");
@@ -57,6 +59,7 @@ export function SettingsModal({
   const [err, setErr] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const [checkReport, setCheckReport] = useState<CheckReport | null>(null);
+  const [cliMsg, setCliMsg] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<{
     name: string;
     success: boolean;
@@ -74,6 +77,7 @@ export function SettingsModal({
       setBusyAction(null);
       setErr(null);
       setCheckReport(null);
+      setCliMsg(null);
       setTestResult(null);
     }
   }, [open, preferences]);
@@ -439,6 +443,41 @@ export function SettingsModal({
                 </button>
               </div>
             </div>
+
+            {systemStatus?.bundledFnoxPath && onInstallBundledCli && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-600">命令行 CLI</span>
+                  <div className="flex items-center gap-2">
+                    {systemStatus.cliInPath && (
+                      <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-emerald-200/80">
+                        已就绪
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() =>
+                        void runAction("install-cli", async () => {
+                          const msg = await onInstallBundledCli();
+                          setCliMsg(msg);
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      {busyAction === "install-cli"
+                        ? "安装中..."
+                        : systemStatus.cliInPath
+                          ? "重新安装"
+                          : "安装到命令行"}
+                    </button>
+                  </div>
+                </div>
+                {cliMsg && (
+                  <div className="text-[11px] text-emerald-700">{cliMsg}</div>
+                )}
+              </div>
+            )}
 
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] text-slate-600">配置检查</span>

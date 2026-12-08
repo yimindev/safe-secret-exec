@@ -29,6 +29,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_system_status,
+            commands::install_bundled_cli,
             commands::get_preferences,
             commands::update_preferences,
             commands::add_project,

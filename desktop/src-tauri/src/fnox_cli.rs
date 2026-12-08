@@ -7,12 +7,14 @@ use crate::models::{
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use zeroize::Zeroizing;
 
 #[derive(Clone, Default)]
@@ -111,25 +113,8 @@ impl FnoxRunner {
                 return Some(p);
             }
         }
-        if let Ok(path_var) = std::env::var("PATH") {
-            for dir in std::env::split_paths(&path_var) {
-                #[cfg(windows)]
-                {
-                    for name in ["fnox.exe", "fnox.cmd"] {
-                        let p = dir.join(name);
-                        if p.is_file() {
-                            return Some(p);
-                        }
-                    }
-                }
-                #[cfg(not(windows))]
-                {
-                    let p = dir.join("fnox");
-                    if p.is_file() {
-                        return Some(p);
-                    }
-                }
-            }
+        if let Some(in_path) = find_fnox_in_path() {
+            return Some(in_path);
         }
         #[cfg(windows)]
         {
@@ -142,11 +127,14 @@ impl FnoxRunner {
             if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
                 if !local_app_data.trim().is_empty() {
                     let base = PathBuf::from(local_app_data);
+                    fallbacks.push(base.join("fnox").join("bin").join("fnox.exe"));
                     fallbacks.push(base.join("mise").join("shims").join("fnox.exe"));
                     fallbacks.push(base.join("Programs").join("fnox").join("fnox.exe"));
                 }
             }
-            fallbacks.into_iter().find(|p| p.is_file())
+            if let Some(found) = fallbacks.into_iter().find(|p| p.is_file()) {
+                return Some(found);
+            }
         }
         #[cfg(not(windows))]
         {
@@ -158,8 +146,11 @@ impl FnoxRunner {
                 home.join(".cargo/bin/fnox"),
                 home.join(".local/share/mise/shims/fnox"),
             ];
-            fallbacks.into_iter().find(|p| p.is_file())
+            if let Some(found) = fallbacks.into_iter().find(|p| p.is_file()) {
+                return Some(found);
+            }
         }
+        find_bundled_fnox_binary()
     }
 
     pub fn resolve_scope_cwd(&self, scope: &ScopeTarget) -> Result<PathBuf, String> {
@@ -336,6 +327,9 @@ impl FnoxRunner {
             fnox_found,
             fnox_path,
             fnox_version,
+            bundled_fnox_path: find_bundled_fnox_binary()
+                .map(|p| p.to_string_lossy().to_string()),
+            cli_in_path: find_fnox_in_path().is_some(),
             global_config_dir: global_dir.to_string_lossy().to_string(),
             global_config_file: global_file.to_string_lossy().to_string(),
             global_config_exists: global_file.exists(),
@@ -343,6 +337,113 @@ impl FnoxRunner {
             keychain_touch_id,
             platform: std::env::consts::OS.to_string(),
             error,
+        }
+    }
+
+    /// Installs the bundled `fnox` sidecar binary into the user's CLI PATH
+    /// (`~/.local/bin/fnox` on Unix, `%LOCALAPPDATA%\fnox\bin\fnox.exe` on Windows).
+    pub fn install_bundled_fnox_to_cli(&self) -> Result<String, String> {
+        let bundled = find_bundled_fnox_binary()
+            .ok_or_else(|| "当前安装包未内置 fnox 引擎。".to_string())?;
+
+        #[cfg(not(windows))]
+        {
+            let home = user_home_dir()
+                .ok_or_else(|| "无法定位用户主目录（HOME）。".to_string())?;
+            let bin_dir = home.join(".local").join("bin");
+            fs::create_dir_all(&bin_dir)
+                .map_err(|e| format!("创建 {} 失败: {e}", bin_dir.display()))?;
+            let target = bin_dir.join("fnox");
+            let tmp = bin_dir.join(format!(".fnox.tmp.{}", std::process::id()));
+
+            fs::copy(&bundled, &tmp)
+                .map_err(|e| format!("复制 fnox 二进制失败: {e}"))?;
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))
+                .map_err(|e| format!("设置可执行权限失败: {e}"))?;
+            fs::rename(&tmp, &target)
+                .map_err(|e| format!("写入 {} 失败: {e}", target.display()))?;
+
+            let in_path = std::env::var("PATH")
+                .map(|p| std::env::split_paths(&p).any(|d| d == bin_dir))
+                .unwrap_or(false);
+            if in_path {
+                return Ok("已安装到 ~/.local/bin/fnox，终端与 AI 可直接调用。".into());
+            }
+
+            let rc_path = preferred_unix_shell_rc(&home);
+            let updated_rc = append_local_bin_to_rc(&rc_path)?;
+            let rc_name = rc_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("shell 配置");
+            if updated_rc {
+                Ok(format!(
+                    "已安装到 ~/.local/bin/fnox 并写入 ~/{rc_name}，新开终端生效。"
+                ))
+            } else {
+                Ok("已安装到 ~/.local/bin/fnox，新开终端即可使用。".into())
+            }
+        }
+
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let bin_dir = if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+                if !local_app_data.trim().is_empty() {
+                    PathBuf::from(local_app_data).join("fnox").join("bin")
+                } else {
+                    user_home_dir()
+                        .unwrap_or_else(|| PathBuf::from("."))
+                        .join(".local")
+                        .join("bin")
+                }
+            } else {
+                user_home_dir()
+                    .unwrap_or_else(|| PathBuf::from("."))
+                    .join(".local")
+                    .join("bin")
+            };
+
+            fs::create_dir_all(&bin_dir)
+                .map_err(|e| format!("创建 {} 失败: {e}", bin_dir.display()))?;
+            let target = bin_dir.join("fnox.exe");
+            let tmp = bin_dir.join(format!(".fnox.tmp.{}.exe", std::process::id()));
+            fs::copy(&bundled, &tmp)
+                .map_err(|e| format!("复制 fnox.exe 失败: {e}"))?;
+            if fs::rename(&tmp, &target).is_err() {
+                let _ = fs::remove_file(&tmp);
+                fs::copy(&bundled, &target)
+                    .map_err(|e| format!("写入 {} 失败: {e}", target.display()))?;
+            }
+
+            let ps_script = r#"
+$dir = $env:FNOX_INSTALL_BIN_DIR
+$curr = [Environment]::GetEnvironmentVariable('Path', 'User')
+$parts = @()
+if ($curr) {
+  $parts = $curr -split ';' | Where-Object { $_ -and $_.Trim() -ne '' }
+}
+$exists = $parts | Where-Object { $_.TrimEnd('\') -ieq $dir.TrimEnd('\') }
+if (-not $exists) {
+  $next = ($parts + $dir) -join ';'
+  [Environment]::SetEnvironmentVariable('Path', $next, 'User')
+}
+"#;
+            let out = Command::new("powershell.exe")
+                .creation_flags(CREATE_NO_WINDOW)
+                .args(["-NoProfile", "-NonInteractive", "-Command", ps_script])
+                .env("FNOX_INSTALL_BIN_DIR", &bin_dir)
+                .output()
+                .map_err(|e| format!("更新用户 PATH 失败: {e}"))?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return Err(format!("写入用户 PATH 失败: {err}"));
+            }
+
+            Ok(format!(
+                "已安装到 {} 并加入用户 PATH，新开终端生效。",
+                target.display()
+            ))
         }
     }
 
@@ -1049,15 +1150,92 @@ fn user_home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+pub fn find_bundled_fnox_binary() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let exe_dir = exe.parent()?;
+    #[cfg(windows)]
+    let name = "fnox.exe";
+    #[cfg(not(windows))]
+    let name = "fnox";
+    let candidate = exe_dir.join(name);
+    candidate.is_file().then_some(candidate)
+}
+
+fn find_fnox_in_path() -> Option<PathBuf> {
+    let path_var = std::env::var("PATH").ok()?;
+    for dir in std::env::split_paths(&path_var) {
+        #[cfg(windows)]
+        {
+            for name in ["fnox.exe", "fnox.cmd"] {
+                let p = dir.join(name);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let p = dir.join("fnox");
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(any(not(windows), test))]
+fn preferred_unix_shell_rc(home: &Path) -> PathBuf {
+    let shell = std::env::var("SHELL").unwrap_or_default();
+    if shell.contains("zsh") || cfg!(target_os = "macos") {
+        home.join(".zshrc")
+    } else {
+        home.join(".bashrc")
+    }
+}
+
+#[cfg(any(not(windows), test))]
+fn append_local_bin_to_rc(rc_path: &Path) -> Result<bool, String> {
+    let existing = if rc_path.exists() {
+        fs::read_to_string(rc_path)
+            .map_err(|e| format!("读取 {} 失败: {e}", rc_path.display()))?
+    } else {
+        String::new()
+    };
+
+    if existing.contains(".local/bin") {
+        return Ok(false);
+    }
+
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(rc_path)
+        .map_err(|e| format!("写入 {} 失败: {e}", rc_path.display()))?;
+
+    let prefix = if existing.is_empty() || existing.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    write!(
+        file,
+        "{prefix}\n# Added by fnox UI\nexport PATH=\"$HOME/.local/bin:$PATH\"\n"
+    )
+    .map_err(|e| format!("写入 {} 失败: {e}", rc_path.display()))?;
+
+    Ok(true)
+}
+
 fn missing_fnox_message() -> String {
     #[cfg(windows)]
     {
-        "fnox binary not found. Install via `winget install jdx.fnox` or `scoop install fnox`, or set custom path in Settings."
+        "fnox binary not found. Install via `mise use -g fnox`, download from https://github.com/jdx/fnox/releases, or use the Full installer."
             .to_string()
     }
     #[cfg(not(windows))]
     {
-        "fnox binary not found. Install via `brew install fnox` or set custom path in Settings."
+        "fnox binary not found. Install via `brew install fnox`, or use the Full installer."
             .to_string()
     }
 }
@@ -1602,6 +1780,26 @@ mod tests {
                 .unwrap(),
             "sk-test-123"
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ensure_shell_rc_path_is_idempotent() {
+        let (root, _runner) = isolated_runner("shell_rc");
+        let rc = root.join(".zshrc");
+        fs::write(&rc, "# existing\nexport FOO=bar").unwrap();
+
+        assert!(append_local_bin_to_rc(&rc).unwrap());
+        let after_first = fs::read_to_string(&rc).unwrap();
+        assert!(after_first.contains("# existing"));
+        assert!(after_first.contains("export FOO=bar"));
+        assert!(after_first.contains("export PATH=\"$HOME/.local/bin:$PATH\""));
+
+        // Second call must be a no-op
+        assert!(!append_local_bin_to_rc(&rc).unwrap());
+        let after_second = fs::read_to_string(&rc).unwrap();
+        assert_eq!(after_first, after_second);
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -41,30 +41,42 @@
 
 ## 快速开始
 
-### 第 1 步：安装 `fnox` CLI
+### 第 1 步：下载并安装 `fnox UI`
 
-- **macOS**：
-  ```sh
-  brew install fnox
-  ```
-- **Windows**：
-  ```powershell
-  winget install jdx.fnox
-  # 或 scoop install fnox
-  ```
+前往 [GitHub Releases](https://github.com/yimindev/safe-secret-exec/releases) 选择适合你的安装包：
 
-### 第 2 步：安装 `fnox UI` 桌面端（或命令行初始化）
+| 版本 | 适用场景 | 包含内容 |
+| :--- | :--- | :--- |
+| **完整版 `*-full.*`（推荐）** | **公网 / 企业内网离线一站式安装** | `fnox UI` + 内置官方 `fnox` CLI，下载单包即可用 |
+| **纯 UI 轻量版 `*-lite.*`** | 本机已安装 `fnox` CLI、追求极小体积（约 2 MB） | 仅 `fnox UI` 桌面端 |
 
-1. 前往 [GitHub Releases](https://github.com/yimindev/safe-secret-exec/releases) 下载对应平台安装包（macOS Apple Silicon / Intel `.dmg`，Windows `.exe`）；
-   > **macOS 提示**：当前安装包未签名，首次拖入「应用程序」后若系统拦截，可在终端运行一次：
-   > ```sh
-   > xattr -cr "/Applications/fnox UI.app"
-   > ```
-2. 打开 `fnox UI`，按引导一键启用「本地加密文件」或「系统钥匙串」，之后即可添加项目、新建条目或导入 `.env`。
+- **使用完整版（推荐 / 企业内网离线环境）**：
+  1. 下载对应系统的 `*-full.dmg`（macOS Apple Silicon 选 `aarch64`、Intel 选 `x64`）或 `*-full-setup.exe`（Windows x64）；内网管理员只需分发该单个安装包（可附带 `SHA256SUMS.txt` 校验），**全程无需访问公网**。
+  2. 打开 `fnox UI`，按引导一键启用「本地加密文件」或「系统钥匙串」。
+  3. 如需在终端或给 AI Agent 调用 `fnox` 命令，点击应用顶部提示条（或「设置 → 高级设置」）里的**「安装到命令行」**，即可一键将内置 `fnox` 接入系统 `PATH`。
 
-*(如果你只用命令行，也可以直接运行 `./scripts/setup.sh` 初始化全局 `fnox` 安全基线。)*
+- **使用纯 UI 轻量版（需单独安装 `fnox` CLI）**：
+  - **macOS**：
+    ```sh
+    brew install fnox
+    ```
+  - **Windows**：
+    - 通过 [`mise`](https://mise.jdx.dev) 安装（推荐）：
+      ```powershell
+      winget install jdx.mise
+      mise use -g fnox
+      ```
+    - 或从 [jdx/fnox Releases](https://github.com/jdx/fnox/releases) 下载 `fnox-x86_64-pc-windows-msvc.zip`，解压后将 `fnox.exe` 所在目录加入用户 `PATH`；
+    - 已有 Rust 工具链时也可运行 `cargo install fnox --locked`。
 
-### 第 3 步：安装 Agent Skill
+> **macOS 首次打开提示**：当前安装包未签名，拖入「应用程序」后如遇系统拦截，请在终端运行一次：
+> ```sh
+> xattr -cr "/Applications/fnox UI.app"
+> ```
+
+*(纯命令行用户也可直接克隆仓库并运行 `./scripts/setup.sh` 初始化全局 `fnox` 安全基线。)*
+
+### 第 2 步：安装 Agent Skill
 
 将仓库中的 [`skill/safe-secret-exec/`](skill/safe-secret-exec/) 目录复制到你所用 Agent 的 Skills 目录即可：
 
@@ -138,6 +150,9 @@ cd desktop && pnpm install && pnpm tauri dev
 
 # 前端检查与构建
 cd desktop && pnpm typecheck && pnpm build
+
+# 构建内置 fnox 的完整版（需先在 desktop/src-tauri/binaries/ 放置对应目标三元组命名的 fnox）
+cd desktop && pnpm tauri build --config src-tauri/tauri.bundled.conf.json
 
 # Rust 后端检查与隔离测试
 cd desktop/src-tauri && cargo check && cargo test

@@ -3,9 +3,9 @@ use crate::config_editor;
 use crate::fnox_cli::FnoxRunner;
 use crate::models::{
     AppPreferences, AuditConfig, AuditEntry, AuditQueryRequest, CheckReport, DotenvPreviewItem,
-    ImportDotenvRequest, ImportResult, ProviderInfo, ProviderTestResult, ScopeBundle,
-    ScopeOverview, ScopeTarget, SecretMetadata, SetSecretRequest, SystemStatus, TargetConfigFile,
-    UpdateSecretMetaRequest,
+    ImportDotenvRequest, ImportResult, InstallCliResult, ProviderInfo, ProviderTestResult,
+    ScopeBundle, ScopeOverview, ScopeTarget, SecretMetadata, SetSecretRequest, SystemStatus,
+    TargetConfigFile, UpdateSecretMetaRequest,
 };
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -28,6 +28,14 @@ fn custom_fnox(state: &State<'_, AppState>) -> Result<Option<String>, String> {
 pub fn get_system_status(state: State<'_, AppState>) -> Result<SystemStatus, String> {
     let custom = custom_fnox(&state)?;
     Ok(state.runner.system_status(custom.as_deref()))
+}
+
+#[tauri::command]
+pub fn install_bundled_cli(state: State<'_, AppState>) -> Result<InstallCliResult, String> {
+    let message = state.runner.install_bundled_fnox_to_cli()?;
+    let custom = custom_fnox(&state)?;
+    let status = state.runner.system_status(custom.as_deref());
+    Ok(InstallCliResult { message, status })
 }
 
 #[tauri::command]

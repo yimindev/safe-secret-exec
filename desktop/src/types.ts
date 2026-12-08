@@ -22,6 +22,8 @@ export interface SystemStatus {
   fnoxFound: boolean;
   fnoxPath: string | null;
   fnoxVersion: string | null;
+  bundledFnoxPath: string | null;
+  cliInPath: boolean;
   globalConfigDir: string;
   globalConfigFile: string;
   globalConfigExists: boolean;
@@ -29,6 +31,11 @@ export interface SystemStatus {
   keychainTouchId: boolean;
   platform: string;
   error: string | null;
+}
+
+export interface InstallCliResult {
+  message: string;
+  status: SystemStatus;
 }
 
 export interface ProfileSummary {

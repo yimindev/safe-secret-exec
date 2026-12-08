@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle, ShieldAlert, ShieldCheck } from "lucide-react";
+import { AlertCircle, ShieldAlert, ShieldCheck, Terminal } from "lucide-react";
 import { api } from "./api";
 import { AuditView } from "./components/AuditView";
 import { SecretsView } from "./components/SecretsView";
@@ -43,6 +43,9 @@ export function App() {
   const [settingUp, setSettingUp] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [cliBannerDismissed, setCliBannerDismissed] = useState(false);
+  const [installingCli, setInstallingCli] = useState(false);
+  const [cliNotice, setCliNotice] = useState<string | null>(null);
 
   // Ephemeral RAM-only metadata cache & request sequence guard to prevent
   // stale/empty-state flashes when switching between projects.
@@ -168,6 +171,22 @@ export function App() {
     await Promise.all([loadBootstrap(), loadScopeData(scope, profile)]);
   };
 
+  const handleInstallBundledCli = async (): Promise<string> => {
+    setInstallingCli(true);
+    setErrorBanner(null);
+    try {
+      const res = await api.installBundledCli();
+      setSystemStatus(res.status);
+      setCliNotice(res.message);
+      return res.message;
+    } catch (error) {
+      setErrorBanner(String(error));
+      throw error;
+    } finally {
+      setInstallingCli(false);
+    }
+  };
+
   const currentScopeKey = scopeCacheKey(scope, profile);
   const cachedBundle =
     loadedScopeKey !== currentScopeKey
@@ -222,12 +241,11 @@ export function App() {
                   <p className="mt-0.5 opacity-90">
                     {isWindows ? (
                       <>
-                        请先运行 <code className="font-mono">winget install jdx.fnox</code> 或{" "}
-                        <code className="font-mono">scoop install fnox</code>，或在设置中指定路径。
+                        请运行 <code className="font-mono">mise use -g fnox</code>、从 jdx/fnox Releases 下载，或改用完整版安装包。
                       </>
                     ) : (
                       <>
-                        请先运行 <code className="font-mono">brew install fnox</code>，或在设置中指定路径。
+                        请先运行 <code className="font-mono">brew install fnox</code>，或在设置中指定路径，或改用完整版安装包。
                       </>
                     )}
                   </p>
@@ -239,6 +257,52 @@ export function App() {
                 className="shrink-0 rounded-md bg-rose-100 px-2.5 py-1 font-medium text-rose-800 hover:bg-rose-200"
               >
                 打开设置
+              </button>
+            </div>
+          )}
+
+          {systemStatus?.bundledFnoxPath &&
+            !systemStatus.cliInPath &&
+            !cliBannerDismissed && (
+              <div className="mb-3 flex shrink-0 items-center justify-between gap-3 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs text-sky-900">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Terminal className="h-4 w-4 shrink-0 text-sky-600" aria-hidden="true" />
+                  <span className="truncate">
+                    内置 fnox 已就绪，安装到命令行后终端与 AI 可直接调用
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={installingCli}
+                    onClick={() => void handleInstallBundledCli().catch(() => {})}
+                    className="rounded-md bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-700 disabled:opacity-50"
+                  >
+                    {installingCli ? "安装中..." : "安装命令行"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCliBannerDismissed(true)}
+                    className="rounded px-2 py-1 text-[11px] text-sky-700 hover:bg-sky-100"
+                  >
+                    稍后
+                  </button>
+                </div>
+              </div>
+            )}
+
+          {cliNotice && (
+            <div
+              role="status"
+              className="mb-3 flex shrink-0 items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800"
+            >
+              <span>{cliNotice}</span>
+              <button
+                type="button"
+                onClick={() => setCliNotice(null)}
+                className="shrink-0 rounded px-2 py-0.5 text-[11px] hover:bg-emerald-100"
+              >
+                关闭
               </button>
             </div>
           )}
@@ -334,6 +398,7 @@ export function App() {
           setSystemStatus(updatedStatus);
           await loadScopeData(scope, profile);
         }}
+        onInstallBundledCli={handleInstallBundledCli}
         onRefresh={refreshCurrent}
       />
     </div>

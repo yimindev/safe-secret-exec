@@ -11,6 +11,7 @@ dist/
 # Rust / Tauri
 **/target/
 desktop/src-tauri/gen/
+desktop/src-tauri/binaries/
 
 # Secrets & local overrides (NEVER commit plaintext secrets or local key stores)
 .env
