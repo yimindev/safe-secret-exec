@@ -11,18 +11,21 @@ permissions:
 
 jobs:
   publish-tauri:
-    name: Build (${{ matrix.platform }})
+    name: Build (${{ matrix.label }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest
+          - label: macOS Apple Silicon
+            platform: macos-latest
             rust_target: aarch64-apple-darwin
             args: "--target aarch64-apple-darwin"
-          - platform: macos-latest
+          - label: macOS Intel
+            platform: macos-latest
             rust_target: x86_64-apple-darwin
             args: "--target x86_64-apple-darwin"
-          - platform: windows-latest
+          - label: Windows x64
+            platform: windows-latest
             rust_target: x86_64-pc-windows-msvc
             args: ""
 
@@ -80,3 +83,21 @@ jobs:
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
+
+  publish-release:
+    name: Publish Release
+    needs: publish-tauri
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            TAG="${{ github.ref_name }}"
+          else
+            VERSION=$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")
+            TAG="v${VERSION}"
+          fi
+          gh release edit "$TAG" --repo "${{ github.repository }}" --draft=false
