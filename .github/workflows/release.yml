@@ -47,20 +47,64 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Prevent Spotlight indexing from locking mounted temporary DMG volumes on macOS runners
+          sudo mdutil -a -i off || true
+
           VERSION=$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")
           mkdir -p release-artifacts
+
+          detach_leftover_dmg() {
+            for vol in /Volumes/"fnox UI"*; do
+              [[ -e "$vol" ]] && hdiutil detach -force "$vol" || true
+            done
+          }
+
+          build_dmg() {
+            local TRIPLE="$1"
+            local OUT_DMG="$2"
+            shift 2
+            local BUNDLE_DIR="desktop/src-tauri/target/${TRIPLE}/release/bundle"
+            local DMG_DIR="${BUNDLE_DIR}/dmg"
+            local APP_PATH="${BUNDLE_DIR}/macos/fnox UI.app"
+
+            for attempt in 1 2; do
+              detach_leftover_dmg
+              rm -rf "$DMG_DIR"
+              if pnpm --dir desktop tauri build --target "$TRIPLE" --ci "$@"; then
+                local BUILT_DMG
+                BUILT_DMG=$(find "$DMG_DIR" -maxdepth 1 -name '*.dmg' | head -n 1)
+                if [[ -n "$BUILT_DMG" ]]; then
+                  cp "$BUILT_DMG" "$OUT_DMG"
+                  return 0
+                fi
+              fi
+              detach_leftover_dmg
+              sleep 3
+            done
+
+            # Fallback: if Tauri compiled fnox UI.app cleanly and only bundle_dmg.sh hit hdiutil Resource busy,
+            # create a compressed DMG directly from a staging folder without mounting a disk image.
+            if [[ ! -d "$APP_PATH" ]]; then
+              echo "fnox UI.app was not built for $TRIPLE" >&2
+              return 1
+            fi
+            echo "bundle_dmg.sh failed with hdiutil busy; creating DMG directly via hdiutil create..."
+            local STAGE="/tmp/dmg-stage-${TRIPLE}"
+            rm -rf "$STAGE"
+            mkdir -p "$STAGE"
+            cp -pR "$APP_PATH" "$STAGE/"
+            ln -s /Applications "$STAGE/Applications"
+            hdiutil create -volname "fnox UI" -srcfolder "$STAGE" -ov -format UDZO "$OUT_DMG"
+            rm -rf "$STAGE"
+          }
 
           build_arch() {
             local TRIPLE="$1"
             local ARCH="$2"
-            local DMG_DIR="desktop/src-tauri/target/${TRIPLE}/release/bundle/dmg"
 
             # 1. Lite (UI only)
-            rm -rf desktop/src-tauri/binaries "$DMG_DIR"
-            pnpm --dir desktop tauri build --target "$TRIPLE" --ci
-            local LITE_DMG
-            LITE_DMG=$(find "$DMG_DIR" -maxdepth 1 -name '*.dmg' | head -n 1)
-            cp "$LITE_DMG" "release-artifacts/fnox-UI_${VERSION}_${ARCH}-lite.dmg"
+            rm -rf desktop/src-tauri/binaries
+            build_dmg "$TRIPLE" "release-artifacts/fnox-UI_${VERSION}_${ARCH}-lite.dmg"
 
             # 2. Full (bundled fnox sidecar)
             mkdir -p desktop/src-tauri/binaries /tmp/fnox-dl
@@ -76,11 +120,7 @@ jobs:
             cp "$FNOX_BIN" "desktop/src-tauri/binaries/fnox-${TRIPLE}"
             chmod +x "desktop/src-tauri/binaries/fnox-${TRIPLE}"
 
-            rm -rf "$DMG_DIR"
-            pnpm --dir desktop tauri build --target "$TRIPLE" --config src-tauri/tauri.bundled.conf.json --ci
-            local FULL_DMG
-            FULL_DMG=$(find "$DMG_DIR" -maxdepth 1 -name '*.dmg' | head -n 1)
-            cp "$FULL_DMG" "release-artifacts/fnox-UI_${VERSION}_${ARCH}-full.dmg"
+            build_dmg "$TRIPLE" "release-artifacts/fnox-UI_${VERSION}_${ARCH}-full.dmg" --config src-tauri/tauri.bundled.conf.json
 
             rm -rf desktop/src-tauri/binaries
           }
