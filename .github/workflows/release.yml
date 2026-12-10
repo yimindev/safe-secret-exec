@@ -212,6 +212,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/download-artifact@v4
         with:
@@ -229,29 +231,49 @@ jobs:
             VERSION=$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")
             TAG="v${VERSION}"
           fi
+          VERSION="${TAG#v}"
 
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
 
+          CHANGES=""
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1; then
+            if [[ "$(git cat-file -t "refs/tags/${TAG}")" == "tag" ]]; then
+              CHANGES=$(git tag -l --format='%(contents)' "$TAG" | sed '/^[[:space:]]*$/d')
+            fi
+          fi
+          if [[ -z "$CHANGES" ]]; then
+            PREV_TAG=$(git tag -l 'v*' --sort=-v:refname | grep -Fxv "$TAG" | head -n 1 || true)
+            if [[ -n "$PREV_TAG" ]]; then
+              CHANGES=$(git log --no-merges --pretty='- %s' "${PREV_TAG}..HEAD")
+            else
+              CHANGES=$(git log --no-merges -n 10 --pretty='- %s')
+            fi
+          fi
+          if [[ -z "$CHANGES" ]]; then
+            CHANGES="- 常规维护与稳定性改进"
+          fi
+
           cat <<EOF > release-notes.md
-          ### 下载说明（提供完整版与纯 UI 轻量版）
+          #### 更新内容
 
-          - **完整版 \`*-full.*\`（推荐 / 企业内网离线即用）**：已内置 \`fnox v${FNOX_VERSION}\`，下载单个安装包即可离线使用；打开应用后可在提示条或「设置 -> 高级设置」中一键安装 \`fnox\` 到命令行 PATH。
-            - **macOS Apple Silicon (M1–M4)**：\`fnox-UI_*_aarch64-full.dmg\`
-            - **macOS Intel**：\`fnox-UI_*_x64-full.dmg\`
-            - **Windows (x64)**：\`fnox-UI_*_x64-full-setup.exe\`
-          - **纯 UI 轻量版 \`*-lite.*\`（约 2 MB）**：仅包含 \`fnox UI\` 桌面壳，适合本机已安装 \`fnox\` CLI 的用户。
-            - **macOS Apple Silicon (M1–M4)**：\`fnox-UI_*_aarch64-lite.dmg\`
-            - **macOS Intel**：\`fnox-UI_*_x64-lite.dmg\`
-            - **Windows (x64)**：\`fnox-UI_*_x64-lite-setup.exe\`
+          ${CHANGES}
 
-          > **macOS 首次打开提示**：当前安装包未签名，拖入「应用程序」后如遇系统拦截，请在终端运行：
-          > \`\`\`bash
-          > xattr -cr "/Applications/fnox UI.app"
-          > \`\`\`
+          #### 下载说明
 
-          ### 若选择纯 UI 轻量版，如何单独安装 \`fnox\` CLI？
-          - **macOS**：\`brew install fnox\`
-          - **Windows**：\`mise use -g fnox\`（如未安装 mise，可先 \`winget install jdx.mise\`），或从 [jdx/fnox Releases](https://github.com/jdx/fnox/releases) 下载 \`fnox-x86_64-pc-windows-msvc.zip\` 解压加入 \`PATH\`
+          | 版本 | 说明 | macOS (Apple Silicon) | macOS (Intel) | Windows (x64) |
+          | :--- | :--- | :--- | :--- | :--- |
+          | **完整版**（推荐） | 内置 \`fnox v${FNOX_VERSION}\`，单包离线即用 | \`fnox-UI_${VERSION}_aarch64-full.dmg\` | \`fnox-UI_${VERSION}_x64-full.dmg\` | \`fnox-UI_${VERSION}_x64-full-setup.exe\` |
+          | **纯 UI 轻量版** | 仅桌面壳（约 2 MB），需本机已装 \`fnox\` CLI | \`fnox-UI_${VERSION}_aarch64-lite.dmg\` | \`fnox-UI_${VERSION}_x64-lite.dmg\` | \`fnox-UI_${VERSION}_x64-lite-setup.exe\` |
+
+          > macOS 首次打开如遇未签名提示，拖入「应用程序」后在终端运行：\`xattr -cr "/Applications/fnox UI.app"\`
+
+          <details>
+          <summary>纯 UI 轻量版：单独安装 fnox CLI 指引</summary>
+
+          - macOS：\`brew install fnox\`
+          - Windows：\`mise use -g fnox\`（未安装 mise 可先 \`winget install jdx.mise\`），或从 [jdx/fnox Releases](https://github.com/jdx/fnox/releases) 下载 \`fnox-x86_64-pc-windows-msvc.zip\` 解压加入 \`PATH\`
+
+          </details>
           EOF
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
