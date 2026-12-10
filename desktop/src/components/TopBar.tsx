@@ -10,6 +10,10 @@ interface TopBarProps {
   onChangeProfile: (profile: string) => void;
   onRefresh: () => void;
   loading: boolean;
+  auditEnabled?: boolean;
+  auditConfigReady?: boolean;
+  auditToggling?: boolean;
+  onToggleAudit?: (enabled: boolean) => void;
 }
 
 export function TopBar({
@@ -21,6 +25,10 @@ export function TopBar({
   onChangeProfile,
   onRefresh,
   loading,
+  auditEnabled = false,
+  auditConfigReady = false,
+  auditToggling = false,
+  onToggleAudit,
 }: TopBarProps) {
   const isMac = platform ? platform === "macos" : navigator.userAgent.includes("Mac");
   const dragProps = isMac ? { "data-tauri-drag-region": "" } : {};
@@ -67,6 +75,29 @@ export function TopBar({
         </div>
 
         <div className="flex items-center gap-2.5">
+          {viewMode === "audit" && onToggleAudit && (
+            <div className="flex items-center gap-2 rounded-lg border border-slate-200/80 bg-slate-50/70 px-2.5 py-1">
+              <span className="text-[11px] font-medium text-slate-600">记录开关</span>
+              <button
+                type="button"
+                role="switch"
+                aria-label="访问日志开关"
+                aria-checked={auditEnabled}
+                disabled={!auditConfigReady || auditToggling}
+                onClick={() => onToggleAudit(!auditEnabled)}
+                className={`relative inline-flex h-4.5 w-8 shrink-0 cursor-pointer items-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-emerald-600 disabled:cursor-not-allowed disabled:opacity-50 ${
+                  auditEnabled ? "bg-emerald-600" : "bg-slate-300"
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                    auditEnabled ? "translate-x-4" : "translate-x-0.5"
+                  }`}
+                />
+              </button>
+            </div>
+          )}
+
           {showProfileSwitcher && (
             <div className="flex items-center gap-1.5">
               <label htmlFor="profile-select" className="text-xs text-slate-500">

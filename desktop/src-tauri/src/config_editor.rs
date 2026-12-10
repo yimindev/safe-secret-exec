@@ -1,4 +1,6 @@
-use crate::models::{AuditConfig, GeneratedAgeIdentity, ProviderInfo, SecretMetadata};
+use crate::models::{
+    AuditConfig, GeneratedAgeIdentity, ProviderInfo, SecretAttribute, SecretMetadata,
+};
 use bech32::{Bech32, Hrp};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -179,6 +181,184 @@ fn parse_providers_table(
     }
 }
 
+pub fn is_valid_attribute_key(key: &str) -> bool {
+    let trimmed = key.trim();
+    !trimmed.is_empty()
+        && trimmed.chars().count() <= 48
+        && trimmed
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+fn normalize_single_line(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut prev_space = false;
+    for ch in input.trim().chars() {
+        if matches!(ch, '\r' | '\n') {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = ch.is_whitespace();
+        }
+    }
+    out.trim().to_string()
+}
+
+fn escape_segment(input: &str) -> String {
+    let single_line = normalize_single_line(input);
+    let mut out = String::with_capacity(single_line.len());
+    for ch in single_line.chars() {
+        match ch {
+            '\\' => out.push_str(r"\\"),
+            '|' => out.push_str(r"\|"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn unescape_segment(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            if let Some(&next) = chars.peek() {
+                if next == '\\' || next == '|' {
+                    out.push(next);
+                    chars.next();
+                    continue;
+                }
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn split_unescaped_pipes(input: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut escaped = false;
+    for (idx, ch) in input.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == '|' {
+            parts.push(&input[start..idx]);
+            start = idx + 1;
+        }
+    }
+    parts.push(&input[start..]);
+    parts
+}
+
+pub fn parse_description_and_attributes(
+    raw: Option<&str>,
+) -> (Option<String>, Vec<SecretAttribute>) {
+    let Some(raw_str) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return (None, Vec::new());
+    };
+
+    let segments = split_unescaped_pipes(raw_str);
+    let mut rev_attrs = Vec::new();
+    let mut split_idx = segments.len();
+
+    for (idx, seg) in segments.iter().enumerate().rev() {
+        let seg_trimmed = seg.trim();
+        let Some((lhs, rhs)) = seg_trimmed.split_once('=') else {
+            break;
+        };
+        let key = lhs.trim();
+        if !is_valid_attribute_key(key) {
+            break;
+        }
+        let val = unescape_segment(rhs.trim());
+        if val.is_empty() {
+            break;
+        }
+        rev_attrs.push(SecretAttribute {
+            key: key.to_string(),
+            value: val,
+        });
+        split_idx = idx;
+    }
+
+    if rev_attrs.is_empty() {
+        return (Some(raw_str.to_string()), Vec::new());
+    }
+
+    rev_attrs.reverse();
+    let left_raw = segments[..split_idx]
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let note = if left_raw.is_empty() {
+        None
+    } else {
+        let unescaped = unescape_segment(&left_raw);
+        let cleaned = unescaped.trim();
+        if cleaned.is_empty() {
+            None
+        } else {
+            Some(cleaned.to_string())
+        }
+    };
+    (note, rev_attrs)
+}
+
+pub fn compose_description(
+    note: Option<&str>,
+    attributes: &[SecretAttribute],
+) -> Result<Option<String>, String> {
+    let cleaned_note = note
+        .map(normalize_single_line)
+        .filter(|s| !s.is_empty());
+
+    let mut cleaned_attrs = Vec::new();
+    for attr in attributes {
+        let k = attr.key.trim();
+        let v = normalize_single_line(&attr.value);
+        if k.is_empty() && v.is_empty() {
+            continue;
+        }
+        if k.is_empty() || v.is_empty() {
+            return Err("关联属性的键和值都需要填写。".into());
+        }
+        if !is_valid_attribute_key(k) {
+            return Err(format!(
+                "属性名 '{k}' 格式无效，仅支持字母、数字、中文及 _ - ."
+            ));
+        }
+        cleaned_attrs.push(SecretAttribute {
+            key: k.to_string(),
+            value: v,
+        });
+    }
+
+    if cleaned_attrs.is_empty() {
+        return Ok(cleaned_note);
+    }
+
+    let mut parts = Vec::with_capacity(cleaned_attrs.len() + 1);
+    if let Some(n) = cleaned_note {
+        parts.push(escape_segment(&n));
+    }
+    for attr in &cleaned_attrs {
+        parts.push(format!("{}={}", attr.key, escape_segment(&attr.value)));
+    }
+    Ok(Some(parts.join(" | ")))
+}
+
 fn parse_secrets_table(
     secrets_item: &Item,
     source_path: &str,
@@ -197,7 +377,9 @@ fn parse_secrets_table(
             raw_values.insert(key.to_string(), raw_val);
         }
         let provider = item_field_str(item, "provider");
-        let description = item_field_str(item, "description");
+        let raw_description = item_field_str(item, "description");
+        let (description, attributes) =
+            parse_description_and_attributes(raw_description.as_deref());
         let if_missing = item_field_str(item, "if_missing");
         let default_value = item_field_str(item, "default");
         let url = item_field_str(item, "url");
@@ -207,6 +389,7 @@ fn parse_secrets_table(
             key: key.to_string(),
             provider,
             description,
+            attributes,
             if_missing,
             default_value,
             url,
@@ -684,12 +867,14 @@ pub fn update_secret_metadata(
     profile: &str,
     key: &str,
     description: Option<String>,
+    attributes: &[SecretAttribute],
     if_missing: Option<String>,
     url: Option<String>,
 ) -> Result<(), String> {
     if !path.exists() {
         return Err(format!("Config file not found: {}", path.display()));
     }
+    let composed_description = compose_description(description.as_deref(), attributes)?;
     let mut doc = load_or_create_doc(path)?;
 
     let secrets_table = if profile == "default" || profile.is_empty() {
@@ -727,11 +912,40 @@ pub fn update_secret_metadata(
         _ => {}
     };
 
-    apply_opt("description", description.as_deref(), entry);
+    apply_opt("description", composed_description.as_deref(), entry);
     apply_opt("if_missing", if_missing.as_deref(), entry);
     apply_opt("url", url.as_deref(), entry);
 
     atomic_write_file(path, &doc.to_string())
+}
+
+pub fn clear_secret_description(path: &Path, profile: &str, key: &str) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let mut doc = load_or_create_doc(path)?;
+    let secrets_table = if profile == "default" || profile.is_empty() {
+        doc.get_mut("secrets").and_then(|i| i.as_table_mut())
+    } else {
+        doc.get_mut("profiles")
+            .and_then(|i| i.as_table_mut())
+            .and_then(|p| p.get_mut(profile))
+            .and_then(|i| i.as_table_mut())
+            .and_then(|p| p.get_mut("secrets"))
+            .and_then(|i| i.as_table_mut())
+    };
+    let Some(entry) = secrets_table.and_then(|t| t.get_mut(key)) else {
+        return Ok(());
+    };
+    let removed = match entry {
+        Item::Table(t) => t.remove("description").is_some(),
+        Item::Value(Value::InlineTable(it)) => it.remove("description").is_some(),
+        _ => false,
+    };
+    if removed {
+        atomic_write_file(path, &doc.to_string())?;
+    }
+    Ok(())
 }
 
 /// Ensures a `type = "plain"` provider exists in the global fnox config without modifying
@@ -796,6 +1010,7 @@ DB_PASS = { provider = "age", value = "ciphertext_here", description = "old desc
             "default",
             "DB_PASS",
             Some("updated desc".into()),
+            &[],
             Some("error".into()),
             None,
         )
@@ -916,6 +1131,136 @@ DB_PASS = { provider = "age", value = "ciphertext_here", description = "old desc
         let after_switch = fs::read_to_string(&cfg).unwrap();
         assert!(after_switch.contains("default_provider = \"keychain\""));
         assert!(after_switch.contains("[providers.age]"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn description_and_attributes_roundtrip_and_validation() {
+        // 1. Plain legacy note containing '|' and '?a=1&b=2' stays verbatim
+        let legacy = "主库密码 | 参见内网文档 https://wiki.local/doc?a=1&b=2";
+        let (note, attrs) = parse_description_and_attributes(Some(legacy));
+        assert_eq!(note.as_deref(), Some(legacy));
+        assert!(attrs.is_empty());
+
+        // 2. Attributes only (no note) -> no leading separator
+        let attrs_only = vec![
+            SecretAttribute {
+                key: "user".into(),
+                value: "admin".into(),
+            },
+            SecretAttribute {
+                key: "domain".into(),
+                value: "db.example.com".into(),
+            },
+            SecretAttribute {
+                key: "ip".into(),
+                value: "10.0.0.1".into(),
+            },
+        ];
+        let composed_only = compose_description(None, &attrs_only).unwrap();
+        assert_eq!(
+            composed_only.as_deref(),
+            Some("user=admin | domain=db.example.com | ip=10.0.0.1")
+        );
+        let (parsed_note, parsed_attrs) =
+            parse_description_and_attributes(composed_only.as_deref());
+        assert_eq!(parsed_note, None);
+        assert_eq!(parsed_attrs, attrs_only);
+
+        // 3. Note + Chinese keys + values with '=', '|', '\\', and newlines
+        let mixed_attrs = vec![
+            SecretAttribute {
+                key: "用户名".into(),
+                value: "ops|root\\1".into(),
+            },
+            SecretAttribute {
+                key: "endpoint".into(),
+                value: "https://api.example.com?token=1".into(),
+            },
+        ];
+        let composed_mixed =
+            compose_description(Some("生产环境\n核心库 | 备份"), &mixed_attrs).unwrap();
+        let (parsed_note2, parsed_attrs2) =
+            parse_description_and_attributes(composed_mixed.as_deref());
+        assert_eq!(parsed_note2.as_deref(), Some("生产环境 核心库 | 备份"));
+        assert_eq!(parsed_attrs2, mixed_attrs);
+
+        // 4. Validation rejects half-empty rows and invalid keys
+        assert!(compose_description(
+            None,
+            &[SecretAttribute {
+                key: "user".into(),
+                value: "   ".into(),
+            }]
+        )
+        .is_err());
+        assert!(compose_description(
+            None,
+            &[SecretAttribute {
+                key: "bad key".into(),
+                value: "123".into(),
+            }]
+        )
+        .is_err());
+        assert!(compose_description(
+            None,
+            &[SecretAttribute {
+                key: "a=b".into(),
+                value: "123".into(),
+            }]
+        )
+        .is_err());
+        assert!(compose_description(
+            None,
+            &[SecretAttribute {
+                key: "   ".into(),
+                value: "   ".into(),
+            }]
+        )
+        .unwrap()
+        .is_none());
+    }
+
+    #[test]
+    fn update_secret_metadata_persists_and_clears_attributes_with_comments() {
+        let dir = temp_dir("attr_meta");
+        let cfg = dir.join("fnox.toml");
+        let initial = "# Header\n[secrets]\n# DB secret\nDB_PASS = { provider = \"age\", value = \"cipher\" }\n";
+        fs::write(&cfg, initial).unwrap();
+
+        let attrs = vec![
+            SecretAttribute {
+                key: "user".into(),
+                value: "postgres".into(),
+            },
+            SecretAttribute {
+                key: "ip".into(),
+                value: "10.1.2.3".into(),
+            },
+        ];
+        update_secret_metadata(
+            &cfg,
+            "default",
+            "DB_PASS",
+            Some("主库".into()),
+            &attrs,
+            Some("error".into()),
+            None,
+        )
+        .unwrap();
+
+        let parsed = inspect_config_file(&cfg, "project", "default").unwrap();
+        assert_eq!(parsed.secrets[0].description.as_deref(), Some("主库"));
+        assert_eq!(parsed.secrets[0].attributes, attrs);
+
+        // Clearing description + attributes removes `description` while preserving comments
+        update_secret_metadata(&cfg, "default", "DB_PASS", None, &[], Some("error".into()), None)
+            .unwrap();
+        let after_clear = fs::read_to_string(&cfg).unwrap();
+        assert!(after_clear.contains("# Header"));
+        assert!(after_clear.contains("# DB secret"));
+        assert!(!after_clear.contains("description"));
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -1,12 +1,32 @@
-use crate::models::{AppPreferences, RegisteredProject};
+use crate::models::{AppPreferences, DesktopAuditEvent, RegisteredProject};
+use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+const MAX_DESKTOP_AUDIT_EVENTS: usize = 1000;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopAuditStore {
+    tracking_since_ms: i64,
+    #[serde(default)]
+    events: Vec<DesktopAuditEvent>,
+}
+
+pub fn now_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
 pub struct AppStore {
     prefs_path: PathBuf,
     prefs: AppPreferences,
+    desktop_audit_path: PathBuf,
+    desktop_audit: DesktopAuditStore,
 }
 
 fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
@@ -35,7 +55,33 @@ impl AppStore {
         } else {
             AppPreferences::default()
         };
-        Ok(Self { prefs_path, prefs })
+
+        let desktop_audit_path = app_data_dir.join("desktop_audit.json");
+        let desktop_audit = if desktop_audit_path.exists() {
+            fs::read_to_string(&desktop_audit_path)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<DesktopAuditStore>(&raw).ok())
+                .unwrap_or_else(|| DesktopAuditStore {
+                    tracking_since_ms: now_unix_ms(),
+                    events: Vec::new(),
+                })
+        } else {
+            DesktopAuditStore {
+                tracking_since_ms: now_unix_ms(),
+                events: Vec::new(),
+            }
+        };
+
+        let store = Self {
+            prefs_path,
+            prefs,
+            desktop_audit_path,
+            desktop_audit,
+        };
+        if !store.desktop_audit_path.exists() {
+            let _ = store.persist_desktop_audit();
+        }
+        Ok(store)
     }
 
     pub fn preferences(&self) -> AppPreferences {
@@ -96,33 +142,70 @@ impl AppStore {
         Ok(self.prefs.clone())
     }
 
+    pub fn record_desktop_reveal(
+        &mut self,
+        start_ms: i64,
+        end_ms: i64,
+        secret: &str,
+        action: &str,
+    ) -> Result<(), String> {
+        let normalized_action = if action == "copy" { "copy" } else { "reveal" };
+        self.desktop_audit.events.push(DesktopAuditEvent {
+            start_ms,
+            end_ms: end_ms.max(start_ms),
+            secret: secret.to_string(),
+            action: normalized_action.to_string(),
+        });
+        if self.desktop_audit.events.len() > MAX_DESKTOP_AUDIT_EVENTS {
+            let drain_count = self.desktop_audit.events.len() - MAX_DESKTOP_AUDIT_EVENTS;
+            self.desktop_audit.events.drain(..drain_count);
+        }
+        self.persist_desktop_audit()
+    }
+
+    pub fn desktop_audit_snapshot(&self) -> (i64, Vec<DesktopAuditEvent>) {
+        (
+            self.desktop_audit.tracking_since_ms,
+            self.desktop_audit.events.clone(),
+        )
+    }
+
     fn persist(&self) -> Result<(), String> {
         let json = serde_json::to_string_pretty(&self.prefs)
             .map_err(|e| format!("Failed to serialize preferences: {e}"))?;
-        let parent = self
-            .prefs_path
-            .parent()
-            .ok_or_else(|| "Invalid preferences path".to_string())?;
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create preferences parent dir: {e}"))?;
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let tmp = parent.join(format!(".preferences.tmp.{nanos}"));
-        {
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)
-                .map_err(|e| format!("Failed to create temp preferences file: {e}"))?;
-            f.write_all(json.as_bytes())
-                .map_err(|e| format!("Failed to write temp preferences file: {e}"))?;
-            f.sync_all()
-                .map_err(|e| format!("Failed to sync temp preferences file: {e}"))?;
-        }
-        fs::rename(&tmp, &self.prefs_path)
-            .map_err(|e| format!("Failed to save preferences.json: {e}"))?;
-        Ok(())
+        atomic_write_json(&self.prefs_path, ".preferences", &json)
     }
+
+    fn persist_desktop_audit(&self) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(&self.desktop_audit)
+            .map_err(|e| format!("Failed to serialize desktop audit log: {e}"))?;
+        atomic_write_json(&self.desktop_audit_path, ".desktop_audit", &json)
+    }
+}
+
+fn atomic_write_json(target: &Path, tmp_prefix: &str, json: &str) -> Result<(), String> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| "Invalid storage path".to_string())?;
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("Failed to create storage parent dir: {e}"))?;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = parent.join(format!("{tmp_prefix}.tmp.{nanos}"));
+    {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| format!("Failed to create temp storage file: {e}"))?;
+        f.write_all(json.as_bytes())
+            .map_err(|e| format!("Failed to write temp storage file: {e}"))?;
+        f.sync_all()
+            .map_err(|e| format!("Failed to sync temp storage file: {e}"))?;
+    }
+    fs::rename(&tmp, target)
+        .map_err(|e| format!("Failed to save {}: {e}", target.display()))?;
+    Ok(())
 }

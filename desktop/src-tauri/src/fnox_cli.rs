@@ -1,6 +1,6 @@
 use crate::config_editor;
 use crate::models::{
-    AuditConfig, AuditEntry, AuditQueryRequest, CheckReport, DotenvPreviewItem,
+    AuditConfig, AuditEntry, AuditQueryRequest, CheckReport, DesktopAuditEvent, DotenvPreviewItem,
     ImportDotenvRequest, ImportResult, ProfileSummary, ProviderInfo, ProviderTestResult,
     ScopeBundle, ScopeOverview, ScopeTarget, SecretMetadata, SetSecretRequest, SystemStatus,
     TargetConfigFile,
@@ -658,12 +658,21 @@ if (-not $exists) {
                 (false, None)
             };
 
+            let (description, attributes) = match k.description {
+                Some(raw_desc) => config_editor::parse_description_and_attributes(Some(&raw_desc)),
+                None => (
+                    toml_meta.and_then(|m| m.description.clone()),
+                    toml_meta
+                        .map(|m| m.attributes.clone())
+                        .unwrap_or_default(),
+                ),
+            };
+
             results.push(SecretMetadata {
                 key: k.key,
                 provider: provider_opt,
-                description: k
-                    .description
-                    .or_else(|| toml_meta.and_then(|m| m.description.clone())),
+                description,
+                attributes,
                 if_missing: toml_meta.and_then(|m| m.if_missing.clone()),
                 default_value: default_val,
                 url: toml_meta.and_then(|m| m.url.clone()),
@@ -714,6 +723,9 @@ if (-not $exists) {
                 .map(|p| p.name.clone())
         };
 
+        let composed_description =
+            config_editor::compose_description(req.description.as_deref(), &req.attributes)?;
+
         let (mut args, is_global) = build_write_target_args(&req.scope, req.target_file, &req.profile);
         args.push("set".into());
         if is_global {
@@ -725,7 +737,7 @@ if (-not $exists) {
             args.push("--provider".into());
             args.push(p.into());
         }
-        if let Some(d) = req.description.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(d) = composed_description.as_deref() {
             args.push("--description".into());
             args.push(d.into());
         }
@@ -748,6 +760,9 @@ if (-not $exists) {
         let out = self.exec_fnox(custom_bin, Some(&cwd), &arg_refs, Some(payload), false)?;
         if out.status_code != 0 {
             return Err(clean_cli_error(&out));
+        }
+        if composed_description.is_none() {
+            config_editor::clear_secret_description(&target_path, &req.profile, key)?;
         }
         Ok(())
     }
@@ -927,6 +942,7 @@ if (-not $exists) {
                             value: (*v).clone(),
                             provider: Some(provider_name.clone()),
                             description: None,
+                            attributes: Vec::new(),
                             if_missing: Some("error".into()),
                             url: None,
                             default_value: None,
@@ -1077,6 +1093,14 @@ if (-not $exists) {
             None
         };
 
+        if let Some(ref log_path) = resolved_path {
+            let _ = trim_audit_log_if_needed(
+                Path::new(log_path),
+                AUDIT_LOG_TRIM_THRESHOLD_BYTES,
+                AUDIT_LOG_KEEP_LINES,
+            );
+        }
+
         Ok(AuditConfig {
             enabled: parsed.audit_enabled.unwrap_or(false),
             custom_path: parsed.audit_path,
@@ -1085,22 +1109,52 @@ if (-not $exists) {
         })
     }
 
+    #[cfg(test)]
     pub fn query_audit_logs(
         &self,
         custom_bin: Option<&str>,
         req: &AuditQueryRequest,
     ) -> Result<Vec<AuditEntry>, String> {
+        self.query_audit_logs_enriched(custom_bin, req, i64::MAX, &[])
+    }
+
+    pub fn query_audit_logs_enriched(
+        &self,
+        custom_bin: Option<&str>,
+        req: &AuditQueryRequest,
+        tracking_since_ms: i64,
+        desktop_events: &[DesktopAuditEvent],
+    ) -> Result<Vec<AuditEntry>, String> {
         let cwd = self.resolve_scope_cwd(&req.scope)?;
+        let requested_limit = req.limit.unwrap_or(50).clamp(1, 500) as usize;
+        let filter_cmd = req
+            .command
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let (cli_command, post_origin_filter): (Option<&str>, Option<&str>) = match filter_cmd {
+            Some("desktop") => (Some("get"), Some("desktop")),
+            Some("cli_get") => (Some("get"), Some("cli_get")),
+            Some(other) => (Some(other), None),
+            None => (None, None),
+        };
+
+        let fetch_limit = if post_origin_filter.is_some() {
+            (requested_limit.saturating_mul(4)).clamp(100, 500)
+        } else {
+            requested_limit
+        };
+
         let mut args: Vec<String> = vec!["audit".into(), "--json".into()];
-        let limit = req.limit.unwrap_or(50).clamp(1, 500);
         args.push("--limit".into());
-        args.push(limit.to_string());
+        args.push(fetch_limit.to_string());
 
         if let Some(s) = req.secret.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             args.push("--secret".into());
             args.push(s.into());
         }
-        if let Some(c) = req.command.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(c) = cli_command {
             args.push("--command".into());
             args.push(c.into());
         }
@@ -1118,15 +1172,204 @@ if (-not $exists) {
             return Err(clean_cli_error(&out));
         }
 
-        let mut entries = Vec::new();
+        let mut raw_entries = Vec::new();
         for line in out.stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
             if let Ok(entry) = serde_json::from_str::<AuditEntry>(line) {
-                entries.push(entry);
+                raw_entries.push(entry);
             }
         }
-        entries.reverse();
-        Ok(entries)
+
+        let global_dir = self.global_config_dir();
+        let mut enriched =
+            enrich_audit_entries(raw_entries, &global_dir, tracking_since_ms, desktop_events);
+        if let Some(target_origin) = post_origin_filter {
+            enriched.retain(|e| e.origin == target_origin);
+        }
+        enriched.reverse();
+        enriched.truncate(requested_limit);
+        Ok(enriched)
     }
+}
+
+const AUDIT_LOG_TRIM_THRESHOLD_BYTES: u64 = 1024 * 1024;
+const AUDIT_LOG_KEEP_LINES: usize = 2000;
+
+pub fn trim_audit_log_if_needed(
+    path: &Path,
+    threshold_bytes: u64,
+    keep_lines: usize,
+) -> Result<bool, String> {
+    let Ok(meta) = fs::metadata(path) else {
+        return Ok(false);
+    };
+    if !meta.is_file() || meta.len() <= threshold_bytes {
+        return Ok(false);
+    }
+
+    let raw_bytes = fs::read(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+    let content = String::from_utf8_lossy(&raw_bytes);
+    let lines: Vec<&str> = content.lines().filter(|l| !l.trim().is_empty()).collect();
+    let start = lines.len().saturating_sub(keep_lines);
+    let kept = &lines[start..];
+
+    let mut out = kept.join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    config_editor::atomic_write_file(path, &out)?;
+    Ok(true)
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let m = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * m + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+pub fn parse_rfc3339_utc_ms(ts: &str) -> Option<i64> {
+    let s = ts.trim();
+    let (date_part, rest) = s.split_once('T').or_else(|| s.split_once('t'))?;
+    let mut d_parts = date_part.split('-');
+    let year: i64 = d_parts.next()?.parse().ok()?;
+    let month: i64 = d_parts.next()?.parse().ok()?;
+    let day: i64 = d_parts.next()?.parse().ok()?;
+    if d_parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+
+    let (time_part, offset_ms): (&str, i64) = if let Some(stripped) = rest.strip_suffix(['Z', 'z']) {
+        (stripped, 0)
+    } else if let Some(pos) = rest.rfind(['+', '-']) {
+        let (t, off) = rest.split_at(pos);
+        let sign = if off.starts_with('-') { -1i64 } else { 1i64 };
+        let off_body = &off[1..];
+        let (oh, om) = off_body.split_once(':')?;
+        let off_h: i64 = oh.parse().ok()?;
+        let off_m: i64 = om.parse().ok()?;
+        (t, sign * (off_h * 3600 + off_m * 60) * 1000)
+    } else {
+        return None;
+    };
+
+    let (hms, frac_ms) = match time_part.split_once('.') {
+        Some((hms_s, frac_s)) => {
+            let mut digits = frac_s.chars().take(3).collect::<String>();
+            while digits.len() < 3 {
+                digits.push('0');
+            }
+            let ms: i64 = digits.parse().ok()?;
+            (hms_s, ms)
+        }
+        None => (time_part, 0),
+    };
+
+    let mut t_parts = hms.split(':');
+    let hour: i64 = t_parts.next()?.parse().ok()?;
+    let minute: i64 = t_parts.next()?.parse().ok()?;
+    let second: i64 = t_parts.next()?.parse().ok()?;
+    if t_parts.next().is_some()
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=60).contains(&second)
+    {
+        return None;
+    }
+
+    let days = days_from_civil(year, month, day);
+    let secs = days * 86_400 + hour * 3600 + minute * 60 + second;
+    Some(secs * 1000 + frac_ms - offset_ms)
+}
+
+fn resolve_audit_scope_label(config_path: &str, global_config_dir: &Path) -> String {
+    let trimmed = config_path.trim();
+    if trimmed.is_empty() {
+        return "—".into();
+    }
+    let cfg = Path::new(trimmed);
+    let Some(parent) = cfg.parent() else {
+        return "—".into();
+    };
+    if parent == global_config_dir {
+        return "全局".into();
+    }
+    if let (Ok(canon_parent), Ok(canon_global)) =
+        (fs::canonicalize(parent), fs::canonicalize(global_config_dir))
+    {
+        if canon_parent == canon_global {
+            return "全局".into();
+        }
+    }
+    parent
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| trimmed.to_string())
+}
+
+pub fn enrich_audit_entries(
+    mut entries: Vec<AuditEntry>,
+    global_config_dir: &Path,
+    tracking_since_ms: i64,
+    desktop_events: &[DesktopAuditEvent],
+) -> Vec<AuditEntry> {
+    const MATCH_TOLERANCE_MS: i64 = 2_000;
+    let mut used = vec![false; desktop_events.len()];
+
+    for entry in &mut entries {
+        entry.scope_label = resolve_audit_scope_label(&entry.config, global_config_dir);
+        match entry.command.as_str() {
+            "mcp" => {
+                entry.origin = "mcp".into();
+                entry.desktop_action = None;
+            }
+            "exec" => {
+                entry.origin = "exec".into();
+                entry.desktop_action = None;
+            }
+            "get" => {
+                let entry_ms = parse_rfc3339_utc_ms(&entry.ts);
+                let matched_idx = entry_ms.and_then(|ms| {
+                    desktop_events
+                        .iter()
+                        .enumerate()
+                        .filter(|(idx, ev)| {
+                            !used[*idx]
+                                && ev.secret == entry.secret
+                                && ms >= ev.start_ms - MATCH_TOLERANCE_MS
+                                && ms <= ev.end_ms + MATCH_TOLERANCE_MS
+                        })
+                        .min_by_key(|(_, ev)| {
+                            let mid = ev.start_ms + (ev.end_ms - ev.start_ms) / 2;
+                            (ms - mid).abs()
+                        })
+                        .map(|(idx, _)| idx)
+                });
+
+                if let Some(idx) = matched_idx {
+                    used[idx] = true;
+                    entry.origin = "desktop".into();
+                    entry.desktop_action = Some(desktop_events[idx].action.clone());
+                } else if entry_ms.is_some_and(|ms| ms >= tracking_since_ms) {
+                    entry.origin = "cli_get".into();
+                    entry.desktop_action = None;
+                } else {
+                    entry.origin = "legacy_get".into();
+                    entry.desktop_action = None;
+                }
+            }
+            _ => {
+                entry.origin = "cli_other".into();
+                entry.desktop_action = None;
+            }
+        }
+    }
+
+    entries
 }
 
 fn user_home_dir() -> Option<PathBuf> {
@@ -1480,6 +1723,7 @@ mod tests {
                     value: "tok_native_9876".into(),
                     provider: None,
                     description: Some("Native Rust X25519 test".into()),
+                    attributes: Vec::new(),
                     if_missing: Some("error".into()),
                     url: None,
                     default_value: None,
@@ -1525,6 +1769,7 @@ mod tests {
                     value: "pas12456".into(),
                     provider: None,
                     description: Some("Test pass".into()),
+                    attributes: Vec::new(),
                     if_missing: Some("error".into()),
                     url: None,
                     default_value: None,
@@ -1641,6 +1886,7 @@ mod tests {
                     value: "alice@example.com".into(),
                     provider: None,
                     description: Some("数据库账号".into()),
+                    attributes: Vec::new(),
                     if_missing: Some("error".into()),
                     url: None,
                     default_value: None,
@@ -1661,6 +1907,7 @@ mod tests {
                     value: "s3cr3t_pw".into(),
                     provider: None,
                     description: Some("数据库密码".into()),
+                    attributes: Vec::new(),
                     if_missing: Some("error".into()),
                     url: None,
                     default_value: None,
@@ -1692,6 +1939,7 @@ mod tests {
                     value: "alice_secret".into(),
                     provider: None,
                     description: Some("转为加密".into()),
+                    attributes: Vec::new(),
                     if_missing: Some("error".into()),
                     url: None,
                     default_value: None,
@@ -1725,6 +1973,7 @@ mod tests {
                     value: "bob@example.com".into(),
                     provider: None,
                     description: Some("转回明文".into()),
+                    attributes: Vec::new(),
                     if_missing: Some("error".into()),
                     url: None,
                     default_value: None,
@@ -1800,6 +2049,386 @@ mod tests {
         assert!(!append_local_bin_to_rc(&rc).unwrap());
         let after_second = fs::read_to_string(&rc).unwrap();
         assert_eq!(after_first, after_second);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn isolated_secret_attributes_lifecycle() {
+        use crate::models::SecretAttribute;
+
+        let (root, runner) = isolated_runner("attr_lifecycle");
+        let status = runner.system_status(None);
+        if !status.fnox_found {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+
+        config_editor::quick_setup_global(&runner.global_config_dir(), "age", false).unwrap();
+        let proj_path = root.join("proj").to_string_lossy().to_string();
+        let proj_scope = ScopeTarget::Project {
+            path: proj_path.clone(),
+        };
+
+        let initial_attrs = vec![
+            SecretAttribute {
+                key: "user".into(),
+                value: "admin".into(),
+            },
+            SecretAttribute {
+                key: "domain".into(),
+                value: "db.internal".into(),
+            },
+            SecretAttribute {
+                key: "ip".into(),
+                value: "10.0.0.8".into(),
+            },
+        ];
+
+        runner
+            .set_secret(
+                None,
+                &SetSecretRequest {
+                    scope: proj_scope.clone(),
+                    target_file: TargetConfigFile::ProjectMain,
+                    profile: "default".into(),
+                    key: "PROD_DB_PASS".into(),
+                    value: "s3cr3t_pw_99".into(),
+                    provider: None,
+                    description: Some("生产库凭据".into()),
+                    attributes: initial_attrs.clone(),
+                    if_missing: Some("error".into()),
+                    url: None,
+                    default_value: None,
+                    as_plain: false,
+                },
+            )
+            .unwrap();
+
+        let list = runner
+            .list_secrets_metadata(None, &proj_scope, "default")
+            .unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].description.as_deref(), Some("生产库凭据"));
+        assert_eq!(list[0].attributes, initial_attrs);
+        assert!(!list[0].is_plain);
+        assert_eq!(list[0].plain_value, None);
+
+        // `fnox list --sources` sees structured attributes without decrypting
+        let list_out = runner
+            .exec_fnox(
+                None,
+                Some(Path::new(&proj_path)),
+                &["list", "--sources"],
+                None,
+                false,
+            )
+            .unwrap();
+        assert_eq!(list_out.status_code, 0);
+        assert!(list_out.stdout.contains("user=admin"));
+        assert!(list_out.stdout.contains("ip=10.0.0.8"));
+        assert!(!list_out.stdout.contains("s3cr3t_pw_99"));
+
+        // Update metadata attributes only without altering encrypted value
+        let updated_attrs = vec![
+            SecretAttribute {
+                key: "用户名".into(),
+                value: "dba|ops".into(),
+            },
+            SecretAttribute {
+                key: "ip".into(),
+                value: "10.0.0.9".into(),
+            },
+        ];
+        config_editor::update_secret_metadata(
+            Path::new(&list[0].source_path),
+            "default",
+            "PROD_DB_PASS",
+            None,
+            &updated_attrs,
+            Some("error".into()),
+            None,
+        )
+        .unwrap();
+
+        let list2 = runner
+            .list_secrets_metadata(None, &proj_scope, "default")
+            .unwrap();
+        assert_eq!(list2[0].description, None);
+        assert_eq!(list2[0].attributes, updated_attrs);
+        assert_eq!(
+            runner
+                .reveal_secret_single(None, &proj_scope, "default", "PROD_DB_PASS")
+                .unwrap(),
+            "s3cr3t_pw_99"
+        );
+
+        // Updating secret value with cleared description + attributes removes description field
+        runner
+            .set_secret(
+                None,
+                &SetSecretRequest {
+                    scope: proj_scope.clone(),
+                    target_file: TargetConfigFile::ProjectMain,
+                    profile: "default".into(),
+                    key: "PROD_DB_PASS".into(),
+                    value: "s3cr3t_pw_100".into(),
+                    provider: None,
+                    description: None,
+                    attributes: Vec::new(),
+                    if_missing: Some("error".into()),
+                    url: None,
+                    default_value: None,
+                    as_plain: false,
+                },
+            )
+            .unwrap();
+
+        let list3 = runner
+            .list_secrets_metadata(None, &proj_scope, "default")
+            .unwrap();
+        assert_eq!(list3[0].description, None);
+        assert!(list3[0].attributes.is_empty());
+        assert_eq!(
+            runner
+                .reveal_secret_single(None, &proj_scope, "default", "PROD_DB_PASS")
+                .unwrap(),
+            "s3cr3t_pw_100"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parse_rfc3339_and_enrich_audit_entries_distinguishes_origins() {
+        assert_eq!(parse_rfc3339_utc_ms("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(
+            parse_rfc3339_utc_ms("2024-02-29T12:30:45.123Z"),
+            Some(1_709_209_845_123)
+        );
+        assert_eq!(
+            parse_rfc3339_utc_ms("2024-02-29T20:30:45.123+08:00"),
+            Some(1_709_209_845_123)
+        );
+
+        let global_dir = Path::new("/tmp/fnox-global-cfg");
+        let tracking_since = 1_709_210_000_000;
+        let desktop_events = vec![DesktopAuditEvent {
+            start_ms: 1_709_210_005_000,
+            end_ms: 1_709_210_005_050,
+            secret: "JWT_SECRET".into(),
+            action: "copy".into(),
+        }];
+
+        let make_raw = |ts: &str, cmd: &str, cfg: &str| AuditEntry {
+            ts: ts.into(),
+            command: cmd.into(),
+            profile: vec!["default".into()],
+            config: cfg.into(),
+            secret: "JWT_SECRET".into(),
+            provider: "age".into(),
+            cached: false,
+            origin: String::new(),
+            desktop_action: None,
+            scope_label: String::new(),
+        };
+
+        let raw = vec![
+            // 1. Before tracking started -> legacy_get
+            make_raw(
+                "2024-02-29T12:33:10.000Z",
+                "get",
+                "/tmp/fnox-global-cfg/config.toml",
+            ),
+            // 2. Matches desktop copy event (1-to-1)
+            make_raw(
+                "2024-02-29T12:33:25.020Z",
+                "get",
+                "/tmp/my-service/fnox.toml",
+            ),
+            // 3. Same secret shortly after, but event already consumed -> cli_get
+            make_raw(
+                "2024-02-29T12:33:25.100Z",
+                "get",
+                "/tmp/my-service/fnox.toml",
+            ),
+            // 4. exec & mcp
+            make_raw("2024-02-29T12:33:30.000Z", "exec", "/tmp/my-service/fnox.toml"),
+            make_raw("2024-02-29T12:33:35.000Z", "mcp", "/tmp/my-service/fnox.toml"),
+        ];
+
+        let enriched = enrich_audit_entries(raw, global_dir, tracking_since, &desktop_events);
+        assert_eq!(enriched[0].origin, "legacy_get");
+        assert_eq!(enriched[0].scope_label, "全局");
+
+        assert_eq!(enriched[1].origin, "desktop");
+        assert_eq!(enriched[1].desktop_action.as_deref(), Some("copy"));
+        assert_eq!(enriched[1].scope_label, "my-service");
+
+        assert_eq!(enriched[2].origin, "cli_get");
+        assert_eq!(enriched[2].desktop_action, None);
+
+        assert_eq!(enriched[3].origin, "exec");
+        assert_eq!(enriched[4].origin, "mcp");
+    }
+
+    #[test]
+    fn isolated_audit_distinguishes_desktop_from_cli_get() {
+        use crate::app_store::{now_unix_ms, AppStore};
+
+        let (root, runner) = isolated_runner("audit_origin");
+        let status = runner.system_status(None);
+        if !status.fnox_found {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+
+        config_editor::quick_setup_global(&runner.global_config_dir(), "age", false).unwrap();
+        let proj_path = root.join("demo-app");
+        fs::create_dir_all(&proj_path).unwrap();
+        let proj_scope = ScopeTarget::Project {
+            path: proj_path.to_string_lossy().to_string(),
+        };
+
+        runner
+            .set_secret(
+                None,
+                &SetSecretRequest {
+                    scope: proj_scope.clone(),
+                    target_file: TargetConfigFile::ProjectMain,
+                    profile: "default".into(),
+                    key: "JWT_SECRET".into(),
+                    value: "super_secret_jwt".into(),
+                    provider: None,
+                    description: None,
+                    attributes: Vec::new(),
+                    if_missing: Some("error".into()),
+                    url: None,
+                    default_value: None,
+                    as_plain: false,
+                },
+            )
+            .unwrap();
+
+        let mut store = AppStore::load_or_default(&root.join("app_data")).unwrap();
+
+        // 1. Desktop reveal recorded in AppStore
+        let t0 = now_unix_ms();
+        let revealed = runner
+            .reveal_secret_single(None, &proj_scope, "default", "JWT_SECRET")
+            .unwrap();
+        let t1 = now_unix_ms();
+        assert_eq!(revealed, "super_secret_jwt");
+        store
+            .record_desktop_reveal(t0, t1, "JWT_SECRET", "reveal")
+            .unwrap();
+
+        // 2. Direct CLI `fnox get` without recording desktop event
+        let cli_out = runner
+            .exec_fnox(None, Some(&proj_path), &["get", "JWT_SECRET"], None, false)
+            .unwrap();
+        assert_eq!(cli_out.status_code, 0);
+
+        // 3. `fnox exec`
+        let exec_out = runner
+            .exec_fnox(
+                None,
+                Some(&proj_path),
+                &["exec", "--only", "JWT_SECRET", "--", "true"],
+                None,
+                false,
+            )
+            .unwrap();
+        assert_eq!(exec_out.status_code, 0);
+
+        let (since, events) = store.desktop_audit_snapshot();
+        let all = runner
+            .query_audit_logs_enriched(
+                None,
+                &AuditQueryRequest {
+                    scope: proj_scope.clone(),
+                    secret: Some("JWT_SECRET".into()),
+                    command: None,
+                    provider: None,
+                    limit: Some(20),
+                },
+                since,
+                &events,
+            )
+            .unwrap();
+
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].origin, "exec");
+        assert_eq!(all[0].scope_label, "demo-app");
+        assert_eq!(all[1].origin, "cli_get");
+        assert_eq!(all[2].origin, "desktop");
+        assert_eq!(all[2].desktop_action.as_deref(), Some("reveal"));
+
+        let desktop_only = runner
+            .query_audit_logs_enriched(
+                None,
+                &AuditQueryRequest {
+                    scope: proj_scope.clone(),
+                    secret: Some("JWT_SECRET".into()),
+                    command: Some("desktop".into()),
+                    provider: None,
+                    limit: Some(20),
+                },
+                since,
+                &events,
+            )
+            .unwrap();
+        assert_eq!(desktop_only.len(), 1);
+        assert_eq!(desktop_only[0].origin, "desktop");
+
+        let cli_get_only = runner
+            .query_audit_logs_enriched(
+                None,
+                &AuditQueryRequest {
+                    scope: proj_scope,
+                    secret: Some("JWT_SECRET".into()),
+                    command: Some("cli_get".into()),
+                    provider: None,
+                    limit: Some(20),
+                },
+                since,
+                &events,
+            )
+            .unwrap();
+        assert_eq!(cli_get_only.len(), 1);
+        assert_eq!(cli_get_only[0].origin, "cli_get");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn trim_audit_log_if_needed_respects_threshold_and_keeps_latest_lines() {
+        let (root, _runner) = isolated_runner("trim_audit");
+        let log_path = root.join("audit.log");
+        let mut initial = String::new();
+        for i in 0..50 {
+            initial.push_str(&format!(
+                "{{\"ts\":\"2026-12-10T14:00:{i:02}.000Z\",\"command\":\"exec\",\"profile\":[\"default\"],\"config\":\"/tmp/fnox.toml\",\"secret\":\"KEY_{i:02}\",\"provider\":\"age\",\"cached\":false}}\n"
+            ));
+        }
+        fs::write(&log_path, &initial).unwrap();
+
+        // Under threshold: no-op
+        assert!(!trim_audit_log_if_needed(&log_path, 1024 * 1024, 10).unwrap());
+        let unchanged = fs::read_to_string(&log_path).unwrap();
+        assert_eq!(unchanged.lines().count(), 50);
+
+        // Over threshold: keep last 10 lines atomically
+        assert!(trim_audit_log_if_needed(&log_path, 100, 10).unwrap());
+        let trimmed = fs::read_to_string(&log_path).unwrap();
+        assert!(trimmed.ends_with('\n'));
+        let kept_lines: Vec<&str> = trimmed.lines().collect();
+        assert_eq!(kept_lines.len(), 10);
+
+        for (idx, line) in kept_lines.iter().enumerate() {
+            let parsed: AuditEntry = serde_json::from_str(line).unwrap();
+            assert_eq!(parsed.secret, format!("KEY_{:02}", 40 + idx));
+        }
 
         let _ = fs::remove_dir_all(&root);
     }

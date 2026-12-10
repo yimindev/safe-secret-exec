@@ -8,6 +8,7 @@ import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import type {
   AppPreferences,
+  AuditConfig,
   ProviderInfo,
   ScopeBundle,
   ScopeOverview,
@@ -46,6 +47,11 @@ export function App() {
   const [cliBannerDismissed, setCliBannerDismissed] = useState(false);
   const [installingCli, setInstallingCli] = useState(false);
   const [cliNotice, setCliNotice] = useState<string | null>(null);
+
+  const [auditConfig, setAuditConfig] = useState<AuditConfig | null>(null);
+  const [auditToggling, setAuditToggling] = useState(false);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditRefreshSeq, setAuditRefreshSeq] = useState(0);
 
   // Ephemeral RAM-only metadata cache & request sequence guard to prevent
   // stale/empty-state flashes when switching between projects.
@@ -111,6 +117,34 @@ export function App() {
   useEffect(() => {
     void loadScopeData(scope, profile);
   }, [scope, profile, loadScopeData]);
+
+  const loadAuditConfig = useCallback(async () => {
+    try {
+      const cfg = await api.getAuditConfig();
+      setAuditConfig(cfg);
+    } catch (error) {
+      setErrorBanner(String(error));
+    }
+  }, []);
+
+  useEffect(() => {
+    if (viewMode === "audit") {
+      void loadAuditConfig();
+    }
+  }, [viewMode, auditRefreshSeq, loadAuditConfig]);
+
+  const handleToggleAudit = async (enabled: boolean) => {
+    setAuditToggling(true);
+    try {
+      const updated = await api.saveAuditConfig(enabled, auditConfig?.customPath ?? null);
+      setAuditConfig(updated);
+      setAuditRefreshSeq((n) => n + 1);
+    } catch (error) {
+      setErrorBanner(String(error));
+    } finally {
+      setAuditToggling(false);
+    }
+  };
 
   const handleSelectScope = (nextScope: ScopeTarget) => {
     setScope(nextScope);
@@ -224,8 +258,18 @@ export function App() {
           profile={profile}
           platform={systemStatus?.platform}
           onChangeProfile={setProfile}
-          onRefresh={() => void refreshCurrent()}
-          loading={loading}
+          onRefresh={() => {
+            if (viewMode === "audit") {
+              setAuditRefreshSeq((n) => n + 1);
+            } else {
+              void refreshCurrent();
+            }
+          }}
+          loading={viewMode === "audit" ? auditLoading : loading}
+          auditEnabled={auditConfig?.enabled ?? false}
+          auditConfigReady={auditConfig !== null}
+          auditToggling={auditToggling}
+          onToggleAudit={(next) => void handleToggleAudit(next)}
         />
 
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden px-5 py-4">
@@ -359,7 +403,13 @@ export function App() {
               </div>
             </div>
           ) : viewMode === "audit" ? (
-            <AuditView scope={scope} onError={setErrorBanner} />
+            <AuditView
+              scope={scope}
+              refreshSeq={auditRefreshSeq}
+              auditEnabled={auditConfig?.enabled ?? true}
+              onLoadingChange={setAuditLoading}
+              onError={setErrorBanner}
+            />
           ) : (
             <SecretsView
               scope={scope}

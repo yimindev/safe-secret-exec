@@ -58,10 +58,16 @@ export interface ScopeBundle {
   providers: ProviderInfo[];
 }
 
+export interface SecretAttribute {
+  key: string;
+  value: string;
+}
+
 export interface SecretMetadata {
   key: string;
   provider: string | null;
   description: string | null;
+  attributes: SecretAttribute[];
   ifMissing: string | null;
   defaultValue: string | null;
   url: string | null;
@@ -81,6 +87,7 @@ export interface SetSecretRequest {
   value: string;
   provider: string | null;
   description: string | null;
+  attributes?: SecretAttribute[];
   ifMissing: string | null;
   url: string | null;
   defaultValue: string | null;
@@ -92,6 +99,7 @@ export interface UpdateSecretMetaRequest {
   profile: string;
   key: string;
   description: string | null;
+  attributes?: SecretAttribute[];
   ifMissing: string | null;
   url: string | null;
 }
@@ -133,6 +141,9 @@ export interface AuditEntry {
   secret: string;
   provider: string;
   cached: boolean;
+  origin: string;
+  desktopAction: string | null;
+  scopeLabel: string;
 }
 
 export interface AuditQueryRequest {

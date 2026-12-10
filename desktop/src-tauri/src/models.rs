@@ -84,12 +84,21 @@ pub struct ScopeBundle {
     pub providers: Vec<ProviderInfo>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretAttribute {
+    pub key: String,
+    pub value: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretMetadata {
     pub key: String,
     pub provider: Option<String>,
     pub description: Option<String>,
+    #[serde(default)]
+    pub attributes: Vec<SecretAttribute>,
     pub if_missing: Option<String>,
     pub default_value: Option<String>,
     pub url: Option<String>,
@@ -111,6 +120,8 @@ pub struct SetSecretRequest {
     pub value: String,
     pub provider: Option<String>,
     pub description: Option<String>,
+    #[serde(default)]
+    pub attributes: Vec<SecretAttribute>,
     pub if_missing: Option<String>,
     pub url: Option<String>,
     pub default_value: Option<String>,
@@ -125,6 +136,8 @@ pub struct UpdateSecretMetaRequest {
     pub profile: String,
     pub key: String,
     pub description: Option<String>,
+    #[serde(default)]
+    pub attributes: Vec<SecretAttribute>,
     pub if_missing: Option<String>,
     pub url: Option<String>,
 }
@@ -173,6 +186,15 @@ pub struct AuditConfig {
     pub global_config_path: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopAuditEvent {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub secret: String,
+    pub action: String, // "reveal" | "copy"
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuditEntry {
@@ -187,6 +209,12 @@ pub struct AuditEntry {
     pub provider: String,
     #[serde(default)]
     pub cached: bool,
+    #[serde(default)]
+    pub origin: String,
+    #[serde(default)]
+    pub desktop_action: Option<String>,
+    #[serde(default)]
+    pub scope_label: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -1,4 +1,12 @@
-import { useEffect, useId, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
 import {
   ArrowUpRight,
   Check,
@@ -19,6 +27,7 @@ import type {
   ImportDotenvRequest,
   ProviderInfo,
   ScopeTarget,
+  SecretAttribute,
   SecretMetadata,
   SetSecretRequest,
   TargetConfigFile,
@@ -26,6 +35,48 @@ import type {
 import { ImportEnvModal } from "./ImportEnvModal";
 import { Modal } from "./Modal";
 import { SecretModal } from "./SecretModal";
+
+interface TableColWidths {
+  namePct: number;
+  valuePct: number;
+}
+
+const DEFAULT_COL_WIDTHS: TableColWidths = { namePct: 28, valuePct: 20 };
+const ACTION_COL_PX = 168;
+const COL_WIDTHS_STORAGE_KEY = "fnox_ui_table_cols_v1";
+
+function clamp(n: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, n));
+}
+
+function loadSavedColWidths(): TableColWidths {
+  try {
+    const raw = localStorage.getItem(COL_WIDTHS_STORAGE_KEY);
+    if (!raw) return DEFAULT_COL_WIDTHS;
+    const parsed = JSON.parse(raw) as Partial<TableColWidths>;
+    if (
+      typeof parsed.namePct !== "number" ||
+      typeof parsed.valuePct !== "number" ||
+      !Number.isFinite(parsed.namePct) ||
+      !Number.isFinite(parsed.valuePct)
+    ) {
+      return DEFAULT_COL_WIDTHS;
+    }
+    const namePct = clamp(parsed.namePct, 14, 55);
+    const valuePct = clamp(parsed.valuePct, 12, Math.min(45, 72 - namePct));
+    return { namePct, valuePct };
+  } catch {
+    return DEFAULT_COL_WIDTHS;
+  }
+}
+
+function saveColWidths(widths: TableColWidths): void {
+  try {
+    localStorage.setItem(COL_WIDTHS_STORAGE_KEY, JSON.stringify(widths));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface SecretsViewProps {
   scope: ScopeTarget;
@@ -38,16 +89,232 @@ interface SecretsViewProps {
   onError: (msg: string) => void;
 }
 
+interface TooltipPos {
+  top: number;
+  left: number;
+  placement: "bottom" | "top";
+}
+
+function computeTooltipPos(rect: DOMRect): TooltipPos {
+  const placement: "bottom" | "top" =
+    window.innerHeight - rect.bottom < 160 && rect.top > 140 ? "top" : "bottom";
+  const left = Math.min(Math.max(12, rect.left), Math.max(12, window.innerWidth - 332));
+  const top = placement === "bottom" ? rect.bottom + 6 : rect.top - 6;
+  return { top, left, placement };
+}
+
+function FloatingTooltip({ pos, children }: { pos: TooltipPos; children: ReactNode }) {
+  return (
+    <div
+      role="tooltip"
+      style={{
+        left: pos.left,
+        top: pos.top,
+        transform: pos.placement === "top" ? "translateY(-100%)" : undefined,
+      }}
+      className="pointer-events-none fixed z-50 max-w-[320px] rounded-lg border border-slate-700/80 bg-slate-900/95 px-3 py-2 text-[11px] leading-relaxed text-slate-50 shadow-lg"
+    >
+      {children}
+    </div>
+  );
+}
+
+function DescriptionText({ text, secondary = false }: { text: string; secondary?: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  const [isTruncated, setIsTruncated] = useState(false);
+  const [tooltipPos, setTooltipPos] = useState<TooltipPos | null>(null);
+  const textRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setExpanded(false);
+    setTooltipPos(null);
+  }, [text]);
+
+  useLayoutEffect(() => {
+    if (expanded) {
+      setIsTruncated(false);
+      return;
+    }
+    const el = textRef.current;
+    if (!el) return;
+
+    const measure = () => {
+      setIsTruncated(el.scrollHeight > el.clientHeight + 1);
+    };
+    measure();
+
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [text, expanded]);
+
+  useEffect(() => {
+    if (!tooltipPos) return;
+    const dismiss = () => setTooltipPos(null);
+    window.addEventListener("scroll", dismiss, true);
+    window.addEventListener("resize", dismiss);
+    return () => {
+      window.removeEventListener("scroll", dismiss, true);
+      window.removeEventListener("resize", dismiss);
+    };
+  }, [tooltipPos]);
+
+  const showTooltip = () => {
+    if (expanded || !isTruncated) return;
+    const el = textRef.current;
+    if (!el) return;
+    setTooltipPos(computeTooltipPos(el.getBoundingClientRect()));
+  };
+
+  if (expanded) {
+    return (
+      <div
+        className={`break-words whitespace-pre-wrap select-text ${
+          secondary ? "text-[11px] text-slate-500" : "text-slate-700"
+        }`}
+      >
+        <span>{text}</span>
+        <button
+          type="button"
+          onClick={() => setExpanded(false)}
+          className="ml-1.5 inline text-[11px] font-medium text-emerald-700 hover:underline focus-visible:outline-2 focus-visible:outline-emerald-600"
+        >
+          收起
+        </button>
+      </div>
+    );
+  }
+
+  const baseTextClass = secondary
+    ? "line-clamp-2 break-words text-[11px] text-slate-400"
+    : "line-clamp-2 break-words text-slate-600";
+  const interactiveTextClass = secondary
+    ? "line-clamp-2 break-words text-[11px] text-slate-400 transition-colors hover:text-slate-600"
+    : "line-clamp-2 break-words text-slate-600 transition-colors hover:text-slate-900";
+
+  return (
+    <>
+      {isTruncated ? (
+        <button
+          type="button"
+          aria-expanded={false}
+          aria-label="查看完整备注"
+          onMouseEnter={showTooltip}
+          onMouseLeave={() => setTooltipPos(null)}
+          onFocus={showTooltip}
+          onBlur={() => setTooltipPos(null)}
+          onClick={() => {
+            setTooltipPos(null);
+            setExpanded(true);
+          }}
+          className="block w-full cursor-pointer rounded text-left focus-visible:outline-2 focus-visible:outline-emerald-600"
+        >
+          <div ref={textRef} className={interactiveTextClass}>
+            {text}
+          </div>
+        </button>
+      ) : (
+        <div ref={textRef} className={baseTextClass}>
+          {text}
+        </div>
+      )}
+
+      {tooltipPos && (
+        <FloatingTooltip pos={tooltipPos}>
+          <div className="break-words whitespace-pre-wrap">{text}</div>
+          <div className="mt-1 text-[10px] text-slate-400">点击可展开完整内容</div>
+        </FloatingTooltip>
+      )}
+    </>
+  );
+}
+
+function AttributeChip({
+  secretKey,
+  attr,
+  isCopied,
+  onCopy,
+}: {
+  secretKey: string;
+  attr: SecretAttribute;
+  isCopied: boolean;
+  onCopy: () => void;
+}) {
+  const [tooltipPos, setTooltipPos] = useState<TooltipPos | null>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!tooltipPos) return;
+    const dismiss = () => setTooltipPos(null);
+    window.addEventListener("scroll", dismiss, true);
+    window.addEventListener("resize", dismiss);
+    return () => {
+      window.removeEventListener("scroll", dismiss, true);
+      window.removeEventListener("resize", dismiss);
+    };
+  }, [tooltipPos]);
+
+  const showTooltip = () => {
+    const el = btnRef.current;
+    if (!el) return;
+    setTooltipPos(computeTooltipPos(el.getBoundingClientRect()));
+  };
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        onClick={onCopy}
+        onMouseEnter={showTooltip}
+        onMouseLeave={() => setTooltipPos(null)}
+        onFocus={showTooltip}
+        onBlur={() => setTooltipPos(null)}
+        aria-label={`复制 ${secretKey} 的属性 ${attr.key}`}
+        className={`inline-flex max-w-full items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] leading-tight transition-colors focus-visible:outline-2 focus-visible:outline-emerald-600 ${
+          isCopied
+            ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+            : "border-slate-200/70 bg-slate-100/80 text-slate-700 hover:border-slate-300/80 hover:bg-slate-200/70"
+        }`}
+      >
+        <span className={isCopied ? "shrink-0 text-emerald-600/80" : "shrink-0 text-slate-400"}>
+          {attr.key}:
+        </span>
+        <span className="min-w-0 truncate font-mono">{attr.value}</span>
+        {isCopied && <Check className="h-2.5 w-2.5 shrink-0 text-emerald-600" aria-hidden="true" />}
+      </button>
+
+      {tooltipPos && (
+        <FloatingTooltip pos={tooltipPos}>
+          <div className="break-all font-mono">
+            <span className="text-slate-400">{attr.key}: </span>
+            {attr.value}
+          </div>
+          <div className="mt-1 text-[10px] text-slate-400">
+            {isCopied ? "已复制到剪贴板" : "点击复制该值"}
+          </div>
+        </FloatingTooltip>
+      )}
+    </>
+  );
+}
+
 interface SecretsTableProps {
   items: SecretMetadata[];
   ariaLabel: string;
   isProjectScope: boolean;
   isInheritedSection?: boolean;
+  colWidths: TableColWidths;
+  onColWidthsChange: (next: TableColWidths) => void;
+  onResetColWidths: () => void;
   revealed: Record<string, string>;
   busyKey: string | null;
   copiedKey: string | null;
+  copiedAttrId: string | null;
   onRevealToggle: (secret: SecretMetadata) => void;
   onCopy: (secret: SecretMetadata) => void;
+  onCopyAttribute: (attrId: string, attrValue: string) => void;
   onEdit?: (secret: SecretMetadata) => void;
   onDelete?: (secret: SecretMetadata) => void;
   onOverride?: (secret: SecretMetadata) => void;
@@ -58,34 +325,149 @@ function SecretsTable({
   ariaLabel,
   isProjectScope,
   isInheritedSection = false,
+  colWidths,
+  onColWidthsChange,
+  onResetColWidths,
   revealed,
   busyKey,
   copiedKey,
+  copiedAttrId,
   onRevealToggle,
   onCopy,
+  onCopyAttribute,
   onEdit,
   onDelete,
   onOverride,
 }: SecretsTableProps) {
+  const tableRef = useRef<HTMLTableElement>(null);
+  const [draggingCol, setDraggingCol] = useState<"name" | "value" | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+    };
+  }, []);
+
+  const startResize = (col: "name" | "value", e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const tableEl = tableRef.current;
+    if (!tableEl) return;
+    const tableWidth = tableEl.getBoundingClientRect().width;
+    if (tableWidth <= 0) return;
+
+    e.preventDefault();
+    dragCleanupRef.current?.();
+
+    const startX = e.clientX;
+    const startWidths = colWidths;
+    const minNamePct = Math.max(14, (140 / tableWidth) * 100);
+    const minValuePct = Math.max(12, (110 / tableWidth) * 100);
+    const maxCombinedPct = Math.max(
+      minNamePct + minValuePct,
+      100 - ((160 + ACTION_COL_PX) / tableWidth) * 100,
+    );
+
+    setDraggingCol(col);
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const deltaPct = ((moveEvent.clientX - startX) / tableWidth) * 100;
+      if (col === "name") {
+        const nextName = clamp(
+          startWidths.namePct + deltaPct,
+          minNamePct,
+          maxCombinedPct - startWidths.valuePct,
+        );
+        onColWidthsChange({
+          namePct: Math.round(nextName * 10) / 10,
+          valuePct: startWidths.valuePct,
+        });
+      } else {
+        const nextValue = clamp(
+          startWidths.valuePct + deltaPct,
+          minValuePct,
+          maxCombinedPct - startWidths.namePct,
+        );
+        onColWidthsChange({
+          namePct: startWidths.namePct,
+          valuePct: Math.round(nextValue * 10) / 10,
+        });
+      }
+    };
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", cleanup);
+      window.removeEventListener("pointercancel", cleanup);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+      setDraggingCol(null);
+      dragCleanupRef.current = null;
+    };
+
+    dragCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", cleanup);
+    window.addEventListener("pointercancel", cleanup);
+  };
+
   return (
-    <table className="w-full table-fixed border-separate border-spacing-0 text-left text-xs">
+    <table ref={tableRef} className="w-full table-fixed border-separate border-spacing-0 text-left text-xs">
       <caption className="sr-only">{ariaLabel}</caption>
       <colgroup>
-        <col className="w-[30%]" />
-        <col className="w-[28%]" />
-        <col className="w-[22%]" />
-        <col className="w-[172px]" />
+        <col style={{ width: `${colWidths.namePct}%` }} />
+        <col style={{ width: `${colWidths.valuePct}%` }} />
+        <col />
+        <col style={{ width: `${ACTION_COL_PX}px` }} />
       </colgroup>
       <thead className="sticky top-0 z-10">
         <tr className="text-[11px] font-medium text-slate-500">
-          <th scope="col" className="border-b border-slate-200 bg-slate-50 px-3.5 py-2.5">
+          <th scope="col" className="relative border-b border-slate-200 bg-slate-50 px-3.5 py-2.5">
             名称
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="调整名称列宽"
+              title="拖动调整列宽，双击恢复默认"
+              onPointerDown={(e) => startResize("name", e)}
+              onDoubleClick={onResetColWidths}
+              className="group/resize absolute top-0 -right-1 bottom-0 z-20 flex w-2 cursor-col-resize items-center justify-center select-none"
+            >
+              <span
+                className={`h-4 w-0.5 rounded-full transition-colors ${
+                  draggingCol === "name"
+                    ? "bg-emerald-600"
+                    : "bg-transparent group-hover/resize:bg-emerald-500/70"
+                }`}
+              />
+            </div>
           </th>
-          <th scope="col" className="border-b border-slate-200 bg-slate-50 px-3.5 py-2.5">
+          <th scope="col" className="relative border-b border-slate-200 bg-slate-50 px-3.5 py-2.5">
             值
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="调整值列宽"
+              title="拖动调整列宽，双击恢复默认"
+              onPointerDown={(e) => startResize("value", e)}
+              onDoubleClick={onResetColWidths}
+              className="group/resize absolute top-0 -right-1 bottom-0 z-20 flex w-2 cursor-col-resize items-center justify-center select-none"
+            >
+              <span
+                className={`h-4 w-0.5 rounded-full transition-colors ${
+                  draggingCol === "value"
+                    ? "bg-emerald-600"
+                    : "bg-transparent group-hover/resize:bg-emerald-500/70"
+                }`}
+              />
+            </div>
           </th>
           <th scope="col" className="border-b border-slate-200 bg-slate-50 px-3.5 py-2.5">
-            备注
+            属性与备注
           </th>
           <th scope="col" className="border-b border-slate-200 bg-slate-50 px-3.5 py-2.5 text-right">
             操作
@@ -150,9 +532,34 @@ function SecretsTable({
                 )}
               </td>
               <td className="border-b border-slate-100 px-3.5 py-2.5 group-last:border-b-0">
-                <span className="line-clamp-2 break-words text-slate-600">
-                  {s.description ?? <span className="text-slate-300">—</span>}
-                </span>
+                {!s.description && s.attributes.length === 0 ? (
+                  <span className="text-slate-300">—</span>
+                ) : (
+                  <div className="space-y-1">
+                    {s.attributes.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {s.attributes.map((attr, idx) => {
+                          const attrId = `${s.sourcePath}::${s.key}::${idx}`;
+                          return (
+                            <AttributeChip
+                              key={attrId}
+                              secretKey={s.key}
+                              attr={attr}
+                              isCopied={copiedAttrId === attrId}
+                              onCopy={() => onCopyAttribute(attrId, attr.value)}
+                            />
+                          );
+                        })}
+                      </div>
+                    )}
+                    {s.description && (
+                      <DescriptionText
+                        text={s.description}
+                        secondary={s.attributes.length > 0}
+                      />
+                    )}
+                  </div>
+                )}
               </td>
               <td className="border-b border-slate-100 px-3.5 py-2.5 group-last:border-b-0">
                 <div className="flex items-center justify-end gap-0.5 whitespace-nowrap">
@@ -256,6 +663,18 @@ export function SecretsView({
   const [revealed, setRevealed] = useState<Record<string, string>>({});
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [copiedAttrId, setCopiedAttrId] = useState<string | null>(null);
+  const [colWidths, setColWidths] = useState<TableColWidths>(() => loadSavedColWidths());
+
+  const handleColWidthsChange = (next: TableColWidths) => {
+    setColWidths(next);
+    saveColWidths(next);
+  };
+
+  const handleResetColWidths = () => {
+    setColWidths(DEFAULT_COL_WIDTHS);
+    saveColWidths(DEFAULT_COL_WIDTHS);
+  };
 
   const [secretModalOpen, setSecretModalOpen] = useState(false);
   const [editingSecret, setEditingSecret] = useState<SecretMetadata | null>(null);
@@ -286,6 +705,7 @@ export function SecretsView({
   useEffect(() => {
     setRevealed({});
     setCopiedKey(null);
+    setCopiedAttrId(null);
     setInheritedExpanded(false);
     setOverrideSecret(null);
   }, [scope, profile]);
@@ -301,7 +721,7 @@ export function SecretsView({
     }
     setBusyKey(secret.key);
     try {
-      const value = await api.revealSecret(scope, profile, secret.key);
+      const value = await api.revealSecret(scope, profile, secret.key, "reveal");
       setRevealed((prev) => ({ ...prev, [secret.key]: value }));
     } catch (error) {
       onError(String(error));
@@ -317,7 +737,7 @@ export function SecretsView({
         secret.isPlain && secret.plainValue !== null
           ? secret.plainValue
           : revealed[secret.key];
-      const val = existing ?? (await api.revealSecret(scope, profile, secret.key));
+      const val = existing ?? (await api.revealSecret(scope, profile, secret.key, "copy"));
       await navigator.clipboard.writeText(val);
       setCopiedKey(secret.key);
       window.setTimeout(() => {
@@ -327,6 +747,18 @@ export function SecretsView({
       onError(String(error));
     } finally {
       setBusyKey(null);
+    }
+  };
+
+  const handleCopyAttribute = async (attrId: string, attrValue: string) => {
+    try {
+      await navigator.clipboard.writeText(attrValue);
+      setCopiedAttrId(attrId);
+      window.setTimeout(() => {
+        setCopiedAttrId((curr) => (curr === attrId ? null : curr));
+      }, 1500);
+    } catch (error) {
+      onError(String(error));
     }
   };
 
@@ -359,7 +791,17 @@ export function SecretsView({
     !q ||
     s.key.toLowerCase().includes(q) ||
     (s.description ?? "").toLowerCase().includes(q) ||
-    (s.isPlain && (s.plainValue ?? "").toLowerCase().includes(q));
+    (s.isPlain && (s.plainValue ?? "").toLowerCase().includes(q)) ||
+    s.attributes.some((a) => {
+      const k = a.key.toLowerCase();
+      const v = a.value.toLowerCase();
+      return (
+        k.includes(q) ||
+        v.includes(q) ||
+        `${k}:${v}`.includes(q) ||
+        `${k}=${v}`.includes(q)
+      );
+    });
 
   const filteredProject = projectSecrets.filter(matchesQuery);
   const filteredInherited = inheritedSecrets.filter(matchesQuery);
@@ -398,7 +840,7 @@ export function SecretsView({
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索..."
+            placeholder="搜索名称、属性或备注（如 user、ip）"
             autoCorrect="off"
             autoCapitalize="none"
             spellCheck={false}
@@ -436,17 +878,25 @@ export function SecretsView({
           aria-label="加载中"
           className="shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs"
         >
-          <div className="grid grid-cols-[30%_28%_22%_1fr] border-b border-slate-200 bg-slate-50 px-3.5 py-2.5 text-[11px] font-medium text-slate-400">
+          <div
+            style={{
+              gridTemplateColumns: `${colWidths.namePct}% ${colWidths.valuePct}% 1fr ${ACTION_COL_PX}px`,
+            }}
+            className="grid border-b border-slate-200 bg-slate-50 px-3.5 py-2.5 text-[11px] font-medium text-slate-400"
+          >
             <span>名称</span>
             <span>值</span>
-            <span>备注</span>
+            <span>属性与备注</span>
             <span className="text-right">操作</span>
           </div>
           <div className="divide-y divide-slate-100">
             {[0, 1, 2].map((i) => (
               <div
                 key={i}
-                className="grid grid-cols-[30%_28%_22%_1fr] items-center gap-3 px-3.5 py-3 animate-pulse motion-reduce:animate-none"
+                style={{
+                  gridTemplateColumns: `${colWidths.namePct}% ${colWidths.valuePct}% 1fr ${ACTION_COL_PX}px`,
+                }}
+                className="grid items-center gap-3 px-3.5 py-3 animate-pulse motion-reduce:animate-none"
               >
                 <div className="h-3.5 w-2/3 rounded bg-slate-100" />
                 <div className="h-3.5 w-1/2 rounded bg-slate-100" />
@@ -498,11 +948,16 @@ export function SecretsView({
               items={filteredProject}
               ariaLabel={isProjectScope ? "项目专属条目列表" : "条目列表"}
               isProjectScope={isProjectScope}
+              colWidths={colWidths}
+              onColWidthsChange={handleColWidthsChange}
+              onResetColWidths={handleResetColWidths}
               revealed={revealed}
               busyKey={busyKey}
               copiedKey={copiedKey}
+              copiedAttrId={copiedAttrId}
               onRevealToggle={(s) => void handleRevealToggle(s)}
               onCopy={(s) => void handleCopy(s)}
+              onCopyAttribute={(id, val) => void handleCopyAttribute(id, val)}
               onEdit={(s) => {
                 setOverrideSecret(null);
                 setEditingSecret(s);
@@ -567,11 +1022,16 @@ export function SecretsView({
                 ariaLabel={inheritedTitle}
                 isProjectScope={isProjectScope}
                 isInheritedSection
+                colWidths={colWidths}
+                onColWidthsChange={handleColWidthsChange}
+                onResetColWidths={handleResetColWidths}
                 revealed={revealed}
                 busyKey={busyKey}
                 copiedKey={copiedKey}
+                copiedAttrId={copiedAttrId}
                 onRevealToggle={(s) => void handleRevealToggle(s)}
                 onCopy={(s) => void handleCopy(s)}
+                onCopyAttribute={(id, val) => void handleCopyAttribute(id, val)}
                 onOverride={(s) => {
                   setEditingSecret(null);
                   setOverrideSecret(s);
@@ -598,12 +1058,13 @@ export function SecretsView({
           await api.setSecret(req);
           await onRefresh();
         }}
-        onUpdateMeta={async (sourcePath, prof, key, description, ifMissing, url) => {
+        onUpdateMeta={async (sourcePath, prof, key, description, attributes, ifMissing, url) => {
           await api.updateSecretMeta({
             sourcePath,
             profile: prof,
             key,
             description,
+            attributes,
             ifMissing,
             url,
           });

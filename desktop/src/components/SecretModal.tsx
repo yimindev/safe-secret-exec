@@ -1,13 +1,17 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { Eye, EyeOff, FileText, Lock } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Eye, EyeOff, FileText, Lock, Plus, Trash2 } from "lucide-react";
 import type {
   ProviderInfo,
   ScopeTarget,
+  SecretAttribute,
   SecretMetadata,
   SetSecretRequest,
   TargetConfigFile,
 } from "../types";
 import { Modal } from "./Modal";
+
+const ATTRIBUTE_PRESETS = ["user", "email", "url", "ip"] as const;
+const ATTRIBUTE_KEY_RE = /^[\p{L}\p{N}_.-]{1,48}$/u;
 
 interface SecretModalProps {
   open: boolean;
@@ -23,6 +27,7 @@ interface SecretModalProps {
     profile: string,
     key: string,
     description: string | null,
+    attributes: SecretAttribute[],
     ifMissing: string | null,
     url: string | null,
   ) => Promise<void>;
@@ -56,6 +61,7 @@ export function SecretModal({
   const [value, setValue] = useState("");
   const [showVal, setShowVal] = useState(false);
   const [description, setDescription] = useState("");
+  const [attributes, setAttributes] = useState<SecretAttribute[]>([]);
 
   // Advanced options (collapsed by default)
   const [targetFile, setTargetFile] = useState<TargetConfigFile>(defaultTarget);
@@ -64,6 +70,12 @@ export function SecretModal({
 
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [pendingFocusIndex, setPendingFocusIndex] = useState<{
+    index: number;
+    field: "key" | "value";
+  } | null>(null);
+  const attrKeyRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const attrValueRefs = useRef<Array<HTMLInputElement | null>>([]);
 
   const encryptProviders = providers.filter((p) => p.providerType !== "plain");
 
@@ -77,6 +89,13 @@ export function SecretModal({
       setValue(activeSecret?.isPlain && activeSecret.plainValue !== null ? activeSecret.plainValue : "");
       setShowVal(false);
       setDescription(activeSecret?.description ?? "");
+      setAttributes(
+        (activeSecret?.attributes ?? []).map((attr) => ({
+          key: attr.key,
+          value: attr.value,
+        })),
+      );
+      setPendingFocusIndex(null);
       setTargetFile(
         scope.kind === "global"
           ? "global"
@@ -97,8 +116,71 @@ export function SecretModal({
       // Wipe ephemeral in-memory secret input immediately when closed
       setValue("");
       setShowVal(false);
+      setAttributes([]);
+      setPendingFocusIndex(null);
     }
   }, [open, editingSecret, overrideSecret, activeSecret, isOverride, scope, providers]);
+
+  useEffect(() => {
+    if (!pendingFocusIndex) return;
+    const target =
+      pendingFocusIndex.field === "key"
+        ? attrKeyRefs.current[pendingFocusIndex.index]
+        : attrValueRefs.current[pendingFocusIndex.index];
+    target?.focus();
+    setPendingFocusIndex(null);
+  }, [attributes, pendingFocusIndex]);
+
+  const handleAddAttributeRow = () => {
+    const nextIndex = attributes.length;
+    setAttributes((prev) => [...prev, { key: "", value: "" }]);
+    setPendingFocusIndex({ index: nextIndex, field: "key" });
+  };
+
+  const handlePresetAttribute = (presetKey: string) => {
+    const emptyKeyIdx = attributes.findIndex(
+      (attr) => !attr.key.trim() && !attr.value.trim(),
+    );
+    if (emptyKeyIdx >= 0) {
+      setAttributes((prev) =>
+        prev.map((attr, idx) => (idx === emptyKeyIdx ? { ...attr, key: presetKey } : attr)),
+      );
+      setPendingFocusIndex({ index: emptyKeyIdx, field: "value" });
+      return;
+    }
+    const nextIndex = attributes.length;
+    setAttributes((prev) => [...prev, { key: presetKey, value: "" }]);
+    setPendingFocusIndex({ index: nextIndex, field: "value" });
+  };
+
+  const handleUpdateAttribute = (index: number, field: "key" | "value", nextVal: string) => {
+    setAttributes((prev) =>
+      prev.map((attr, idx) => (idx === index ? { ...attr, [field]: nextVal } : attr)),
+    );
+  };
+
+  const handleRemoveAttribute = (index: number) => {
+    setAttributes((prev) => prev.filter((_, idx) => idx !== index));
+  };
+
+  const sanitizeAttributes = (): SecretAttribute[] => {
+    const cleaned: SecretAttribute[] = [];
+    for (const attr of attributes) {
+      const k = attr.key.trim();
+      const v = attr.value.trim();
+      if (!k && !v) {
+        continue;
+      }
+      if (!k || !v) {
+        throw new Error("关联属性的键和值都需要填写。");
+      }
+      if (!ATTRIBUTE_KEY_RE.test(k)) {
+        throw new Error(`属性名 '${k}' 格式无效，仅支持字母、数字、中文及 _ - .`);
+      }
+      cleaned.push({ key: k, value: v });
+    }
+    return cleaned;
+  };
 
   const kindChanged =
     isEdit && Boolean(editingSecret) && (entryKind === "plain") !== Boolean(editingSecret?.isPlain);
@@ -119,6 +201,7 @@ export function SecretModal({
       if (!cleanedKey) {
         throw new Error("请输入名称。");
       }
+      const cleanedAttributes = sanitizeAttributes();
 
       if (isMetadataOnly && editingSecret) {
         await onUpdateMeta(
@@ -126,6 +209,7 @@ export function SecretModal({
           profile,
           cleanedKey,
           description.trim() || null,
+          cleanedAttributes,
           ifMissing || null,
           editingSecret.url,
         );
@@ -141,6 +225,7 @@ export function SecretModal({
           value,
           provider: entryKind === "plain" ? null : provider || null,
           description: description.trim() || null,
+          attributes: cleanedAttributes,
           ifMissing: ifMissing || null,
           url: activeSecret?.url ?? null,
           defaultValue: null,
@@ -163,8 +248,12 @@ export function SecretModal({
       ? `${editingSecret?.isPlain ? "编辑明文" : "编辑密钥"}：${editingSecret?.key}`
       : "新建条目";
 
+  const availablePresets = ATTRIBUTE_PRESETS.filter(
+    (preset) => !attributes.some((attr) => attr.key.trim().toLowerCase() === preset),
+  );
+
   return (
-    <Modal open={open} title={modalTitle} onClose={onClose}>
+    <Modal open={open} title={modalTitle} onClose={onClose} maxWidthClass="max-w-xl">
       <form onSubmit={handleSubmit} className="space-y-4">
         {isOverride && (
           <div className="rounded-lg border border-sky-200 bg-sky-50/80 px-3 py-2 text-[11px] leading-relaxed text-sky-800">
@@ -296,14 +385,96 @@ export function SecretModal({
           <label htmlFor="secret-desc" className="block text-xs font-medium text-slate-700">
             备注
           </label>
-          <input
+          <textarea
             id="secret-desc"
-            type="text"
+            rows={2}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder="可选，简短说明用途"
-            className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-emerald-600"
+            className="mt-1.5 w-full resize-y rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs leading-relaxed text-slate-900 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-emerald-600"
           />
+        </div>
+
+        <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-medium text-slate-700">关联属性</div>
+              <p className="text-[11px] text-slate-500">
+                非敏感元信息（如账号、邮箱、网址、IP），随配置同步且 AI 可见
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleAddAttributeRow}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <Plus className="h-3 w-3" aria-hidden="true" />
+              添加
+            </button>
+          </div>
+
+          {availablePresets.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[10px] text-slate-400">快捷添加：</span>
+              {availablePresets.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => handlePresetAttribute(preset)}
+                  className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-600 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700"
+                >
+                  + {preset}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {attributes.length > 0 && (
+            <div className="space-y-1.5 pt-1">
+              {attributes.map((attr, idx) => (
+                <div key={idx} className="flex items-center gap-1.5">
+                  <input
+                    ref={(el) => {
+                      attrKeyRefs.current[idx] = el;
+                    }}
+                    type="text"
+                    aria-label={`属性 ${idx + 1} 键名`}
+                    value={attr.key}
+                    onChange={(e) => handleUpdateAttribute(idx, "key", e.target.value)}
+                    placeholder="属性名，如 user"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    className="w-[34%] shrink-0 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-900 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-emerald-600"
+                  />
+                  <input
+                    ref={(el) => {
+                      attrValueRefs.current[idx] = el;
+                    }}
+                    type="text"
+                    aria-label={`属性 ${idx + 1} 值`}
+                    value={attr.value}
+                    onChange={(e) => handleUpdateAttribute(idx, "value", e.target.value)}
+                    placeholder="属性值，如 admin / 10.0.0.1"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-900 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-emerald-600"
+                  />
+                  <button
+                    type="button"
+                    aria-label={`移除属性 ${idx + 1}`}
+                    onClick={() => handleRemoveAttribute(idx)}
+                    className="shrink-0 rounded-md p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         <details className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">

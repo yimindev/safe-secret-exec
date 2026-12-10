@@ -28,6 +28,7 @@ fnox config-files            # 当前生效的配置文件链（项目 -> 上级
 ```
 
 - 切换环境时把 `-P <PROFILE>` 放在子命令前（如 `fnox -P staging list`）。
+- `description` 中可能包含通过 `fnox UI` 维护的关联属性（如 `user=... | domain=... | ip=...`）；Agent 可直接读取这些非敏感上下文构造命令参数，再通过 `fnox exec --only ... --redact` 仅注入密钥本身。
 - 若未装 `fnox`、未初始化或只有 `.env`，先读 [references/troubleshooting-and-setup.md](references/troubleshooting-and-setup.md)。
 
 ### 2. 缺密钥时引导人工录入

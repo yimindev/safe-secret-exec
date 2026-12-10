@@ -61,8 +61,12 @@ export const api = {
   ) => invoke<void>("remove_secret", { scope, targetFile, profile, key }),
 
   // Single-row on-demand decryption only — NEVER called during list/switch.
-  revealSecret: (scope: ScopeTarget, profile: string, key: string) =>
-    invoke<string>("reveal_secret", { scope, profile, key }),
+  revealSecret: (
+    scope: ScopeTarget,
+    profile: string,
+    key: string,
+    action: "reveal" | "copy" = "reveal",
+  ) => invoke<string>("reveal_secret", { scope, profile, key, action }),
 
   previewDotenv: (scope: ScopeTarget, profile: string, dotenvContent: string) =>
     invoke<DotenvPreviewItem[]>("preview_dotenv", { scope, profile, dotenvContent }),

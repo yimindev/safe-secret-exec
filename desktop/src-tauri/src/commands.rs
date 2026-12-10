@@ -1,4 +1,4 @@
-use crate::app_store::AppStore;
+use crate::app_store::{self, AppStore};
 use crate::config_editor;
 use crate::fnox_cli::FnoxRunner;
 use crate::models::{
@@ -180,6 +180,7 @@ pub fn update_secret_meta(request: UpdateSecretMetaRequest) -> Result<(), String
         &request.profile,
         &request.key,
         request.description,
+        &request.attributes,
         request.if_missing,
         request.url,
     )
@@ -205,11 +206,23 @@ pub fn reveal_secret(
     scope: ScopeTarget,
     profile: String,
     key: String,
+    action: Option<String>,
 ) -> Result<String, String> {
     let custom = custom_fnox(&state)?;
-    state
+    let start_ms = app_store::now_unix_ms();
+    let val = state
         .runner
-        .reveal_secret_single(custom.as_deref(), &scope, &profile, &key)
+        .reveal_secret_single(custom.as_deref(), &scope, &profile, &key)?;
+    let end_ms = app_store::now_unix_ms();
+    if let Ok(mut guard) = state.store.lock() {
+        let _ = guard.record_desktop_reveal(
+            start_ms,
+            end_ms,
+            &key,
+            action.as_deref().unwrap_or("reveal"),
+        );
+    }
+    Ok(val)
 }
 
 #[tauri::command]
@@ -291,6 +304,18 @@ pub fn query_audit_logs(
     state: State<'_, AppState>,
     request: AuditQueryRequest,
 ) -> Result<Vec<AuditEntry>, String> {
-    let custom = custom_fnox(&state)?;
-    state.runner.query_audit_logs(custom.as_deref(), &request)
+    let (custom, tracking_since_ms, desktop_events) = {
+        let guard = state
+            .store
+            .lock()
+            .map_err(|_| "Internal state lock poisoned".to_string())?;
+        let (since, events) = guard.desktop_audit_snapshot();
+        (guard.preferences().custom_fnox_path, since, events)
+    };
+    state.runner.query_audit_logs_enriched(
+        custom.as_deref(),
+        &request,
+        tracking_since_ms,
+        &desktop_events,
+    )
 }
