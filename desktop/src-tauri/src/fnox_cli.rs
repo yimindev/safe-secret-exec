@@ -6,7 +6,7 @@ use crate::models::{
     TargetConfigFile,
 };
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 #[cfg(unix)]
@@ -15,13 +15,25 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use zeroize::Zeroizing;
+
+#[derive(Debug, Default)]
+struct FnoxCache {
+    /// (normalized custom override, resolved binary path) — caches `Some(path)` only.
+    resolved_binary: Option<(Option<String>, PathBuf)>,
+    /// Cached `find_fnox_in_path().is_some()` result.
+    cli_in_path: Option<bool>,
+    /// Cached `(resolved_bin_path, version_stdout)` for `fnox --version`.
+    version: Option<(PathBuf, String)>,
+}
 
 #[derive(Clone, Default)]
 pub struct FnoxRunner {
     pub custom_binary_path: Option<String>,
     pub config_dir_override: Option<PathBuf>,
     pub state_home_override: Option<PathBuf>,
+    cache: Arc<Mutex<FnoxCache>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -61,6 +73,13 @@ impl FnoxRunner {
             custom_binary_path: None,
             config_dir_override: Some(config_dir),
             state_home_override: Some(state_home),
+            cache: Arc::default(),
+        }
+    }
+
+    pub fn invalidate_cache(&self) {
+        if let Ok(mut guard) = self.cache.lock() {
+            *guard = FnoxCache::default();
         }
     }
 
@@ -105,15 +124,45 @@ impl FnoxRunner {
 
     pub fn resolve_fnox_binary(&self, custom_override: Option<&str>) -> Option<PathBuf> {
         let candidate = custom_override
-            .filter(|s| !s.trim().is_empty())
-            .or(self.custom_binary_path.as_deref());
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.custom_binary_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+        let cache_key = candidate.map(ToOwned::to_owned);
+
+        if let Ok(guard) = self.cache.lock() {
+            if let Some((ref cached_key, ref cached_path)) = guard.resolved_binary {
+                if cached_key == &cache_key && cached_path.is_file() {
+                    return Some(cached_path.clone());
+                }
+            }
+        }
+
+        let resolved = self.probe_fnox_binary(candidate);
+        if let Some(ref found) = resolved {
+            if let Ok(mut guard) = self.cache.lock() {
+                guard.resolved_binary = Some((cache_key, found.clone()));
+            }
+        }
+        resolved
+    }
+
+    fn probe_fnox_binary(&self, candidate: Option<&str>) -> Option<PathBuf> {
         if let Some(path_str) = candidate {
-            let p = PathBuf::from(path_str.trim());
+            let p = PathBuf::from(path_str);
             if p.is_file() {
                 return Some(p);
             }
         }
-        if let Some(in_path) = find_fnox_in_path() {
+        let in_path = find_fnox_in_path();
+        if let Ok(mut guard) = self.cache.lock() {
+            guard.cli_in_path = Some(in_path.is_some());
+        }
+        if let Some(in_path) = in_path {
             return Some(in_path);
         }
         #[cfg(windows)]
@@ -153,6 +202,19 @@ impl FnoxRunner {
         find_bundled_fnox_binary()
     }
 
+    fn is_cli_in_path(&self) -> bool {
+        if let Ok(guard) = self.cache.lock() {
+            if let Some(cached) = guard.cli_in_path {
+                return cached;
+            }
+        }
+        let in_path = find_fnox_in_path().is_some();
+        if let Ok(mut guard) = self.cache.lock() {
+            guard.cli_in_path = Some(in_path);
+        }
+        in_path
+    }
+
     pub fn resolve_scope_cwd(&self, scope: &ScopeTarget) -> Result<PathBuf, String> {
         match scope {
             ScopeTarget::Global => {
@@ -189,19 +251,15 @@ impl FnoxRunner {
         }
     }
 
-    fn exec_fnox(
+    fn build_fnox_command(
         &self,
-        custom_bin: Option<&str>,
+        bin: &Path,
         cwd: Option<&Path>,
         args: &[&str],
-        stdin_payload: Option<Zeroizing<String>>,
+        has_stdin: bool,
         allow_interactive: bool,
-    ) -> Result<ExecOutput, String> {
-        let bin = self
-            .resolve_fnox_binary(custom_bin)
-            .ok_or_else(missing_fnox_message)?;
-
-        let mut cmd = Command::new(&bin);
+    ) -> Command {
+        let mut cmd = Command::new(bin);
         #[cfg(windows)]
         {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -225,15 +283,48 @@ impl FnoxRunner {
         cmd.args(args);
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
-        if stdin_payload.is_some() {
+        if has_stdin {
             cmd.stdin(Stdio::piped());
         } else {
             cmd.stdin(Stdio::null());
         }
+        cmd
+    }
 
-        let mut child = cmd
+    fn exec_fnox(
+        &self,
+        custom_bin: Option<&str>,
+        cwd: Option<&Path>,
+        args: &[&str],
+        stdin_payload: Option<Zeroizing<String>>,
+        allow_interactive: bool,
+    ) -> Result<ExecOutput, String> {
+        let bin = self
+            .resolve_fnox_binary(custom_bin)
+            .ok_or_else(missing_fnox_message)?;
+
+        let mut child = match self
+            .build_fnox_command(&bin, cwd, args, stdin_payload.is_some(), allow_interactive)
             .spawn()
-            .map_err(|e| format!("Failed to spawn fnox: {e}"))?;
+        {
+            Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.invalidate_cache();
+                let retry_bin = self
+                    .resolve_fnox_binary(custom_bin)
+                    .ok_or_else(missing_fnox_message)?;
+                self.build_fnox_command(
+                    &retry_bin,
+                    cwd,
+                    args,
+                    stdin_payload.is_some(),
+                    allow_interactive,
+                )
+                .spawn()
+                .map_err(|err| format!("Failed to spawn fnox: {err}"))?
+            }
+            Err(e) => return Err(format!("Failed to spawn fnox: {e}")),
+        };
 
         if let Some(payload) = &stdin_payload {
             if let Some(mut stdin) = child.stdin.take() {
@@ -299,21 +390,45 @@ impl FnoxRunner {
         };
 
         let (fnox_found, fnox_path, fnox_version, error) = match bin {
-            Some(path) => match self.exec_fnox(custom_bin, None, &["--version"], None, false) {
-                Ok(out) if out.status_code == 0 => (
-                    true,
-                    Some(path.to_string_lossy().to_string()),
-                    Some(out.stdout.trim().to_string()),
-                    None,
-                ),
-                Ok(out) => (
-                    false,
-                    Some(path.to_string_lossy().to_string()),
-                    None,
-                    Some(out.stderr.trim().to_string()),
-                ),
-                Err(e) => (false, Some(path.to_string_lossy().to_string()), None, Some(e)),
-            },
+            Some(path) => {
+                let cached_ver = self.cache.lock().ok().and_then(|guard| {
+                    guard
+                        .version
+                        .as_ref()
+                        .filter(|(p, _)| p == &path)
+                        .map(|(_, v)| v.clone())
+                });
+                if let Some(ver) = cached_ver {
+                    (
+                        true,
+                        Some(path.to_string_lossy().to_string()),
+                        Some(ver),
+                        None,
+                    )
+                } else {
+                    match self.exec_fnox(custom_bin, None, &["--version"], None, false) {
+                        Ok(out) if out.status_code == 0 => {
+                            let ver = out.stdout.trim().to_string();
+                            if let Ok(mut guard) = self.cache.lock() {
+                                guard.version = Some((path.clone(), ver.clone()));
+                            }
+                            (
+                                true,
+                                Some(path.to_string_lossy().to_string()),
+                                Some(ver),
+                                None,
+                            )
+                        }
+                        Ok(out) => (
+                            false,
+                            Some(path.to_string_lossy().to_string()),
+                            None,
+                            Some(out.stderr.trim().to_string()),
+                        ),
+                        Err(e) => (false, Some(path.to_string_lossy().to_string()), None, Some(e)),
+                    }
+                }
+            }
             None => (
                 false,
                 None,
@@ -329,7 +444,7 @@ impl FnoxRunner {
             fnox_version,
             bundled_fnox_path: find_bundled_fnox_binary()
                 .map(|p| p.to_string_lossy().to_string()),
-            cli_in_path: find_fnox_in_path().is_some(),
+            cli_in_path: self.is_cli_in_path(),
             global_config_dir: global_dir.to_string_lossy().to_string(),
             global_config_file: global_file.to_string_lossy().to_string(),
             global_config_exists: global_file.exists(),
@@ -491,9 +606,37 @@ if (-not $exists) {
             });
         }
 
+        // Warm the binary path cache before spawning worker threads.
+        let _ = self.resolve_fnox_binary(custom_bin);
+
         let prof_args = build_profile_args(scope, prof, &["profiles"]);
-        let prof_refs: Vec<&str> = prof_args.iter().map(String::as_str).collect();
-        let prof_out = self.exec_fnox(custom_bin, Some(&cwd), &prof_refs, None, false)?;
+        let cf_args = build_profile_args(scope, prof, &["config-files"]);
+        let env_args = build_profile_args(scope, prof, &["env", "--json", "--describe"]);
+
+        let (prof_res, cf_res, env_res) = std::thread::scope(|s| {
+            let h_prof = s.spawn(|| {
+                let refs: Vec<&str> = prof_args.iter().map(String::as_str).collect();
+                self.exec_fnox(custom_bin, Some(&cwd), &refs, None, false)
+            });
+            let h_cf = s.spawn(|| {
+                let refs: Vec<&str> = cf_args.iter().map(String::as_str).collect();
+                self.exec_fnox(custom_bin, Some(&cwd), &refs, None, false)
+            });
+            let env_refs: Vec<&str> = env_args.iter().map(String::as_str).collect();
+            let env_res = self.exec_fnox(custom_bin, Some(&cwd), &env_refs, None, false);
+            let prof_res = h_prof
+                .join()
+                .unwrap_or_else(|_| Err("profiles worker panicked".into()));
+            let cf_res = h_cf
+                .join()
+                .unwrap_or_else(|_| Err("config-files worker panicked".into()));
+            (prof_res, cf_res, env_res)
+        });
+
+        let prof_out = prof_res?;
+        let cf_out = cf_res?;
+        let env_out = env_res?;
+
         let mut profiles = if prof_out.status_code == 0 {
             parse_profiles_output(&prof_out.stdout)
         } else {
@@ -509,9 +652,16 @@ if (-not $exists) {
             });
         }
 
-        let providers = self.list_providers(custom_bin, scope, prof)?;
-        let secrets =
-            self.list_secrets_metadata_with_providers(custom_bin, scope, prof, &providers)?;
+        let mut classifier = PathClassifier::new(&global_file, scope);
+        let (providers, mut parsed_cache) =
+            parse_config_files_output(&cf_out, &global_file, prof, &mut classifier);
+        let secrets = build_secrets_metadata(
+            env_out,
+            prof,
+            &providers,
+            &mut classifier,
+            &mut parsed_cache,
+        )?;
         let default_provider = providers
             .iter()
             .find(|p| p.is_default)
@@ -574,118 +724,15 @@ if (-not $exists) {
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let out = self.exec_fnox(custom_bin, Some(&cwd), &arg_refs, None, false)?;
 
-        if out.status_code != 0 {
-            if out.stdout.contains("No configuration file found")
-                || out.stderr.contains("No configuration file found")
-            {
-                return Ok(Vec::new());
-            }
-            return Err(clean_cli_error(&out));
-        }
-
-        let described: EnvDescribeJson = serde_json::from_str(out.stdout.trim())
-            .map_err(|e| format!("Failed to parse fnox env --describe output: {e}"))?;
-
-        let provider_types: BTreeMap<String, String> = effective_providers
-            .iter()
-            .map(|p| (p.name.clone(), p.provider_type.clone()))
-            .collect();
-        let default_provider_type: Option<String> = effective_providers
-            .iter()
-            .find(|p| p.is_default)
-            .map(|p| p.provider_type.clone());
-
-        let mut by_file: BTreeMap<String, BTreeMap<String, SecretMetadata>> = BTreeMap::new();
-        let mut by_file_raw: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
-        for k in &described.keys {
-            if let Some(src) = &k.source {
-                if !by_file.contains_key(&src.path) {
-                    let kind = classify_config_kind(Path::new(&src.path), &global_file, scope);
-                    let mut map = BTreeMap::new();
-                    let mut raw_map = BTreeMap::new();
-                    if let Ok(parsed) =
-                        config_editor::inspect_config_file(Path::new(&src.path), &kind, prof)
-                    {
-                        for s in parsed.secrets {
-                            map.insert(s.key.clone(), s);
-                        }
-                        raw_map = parsed.raw_values;
-                    }
-                    by_file.insert(src.path.clone(), map);
-                    by_file_raw.insert(src.path.clone(), raw_map);
-                }
-            }
-        }
-
-        let mut results = Vec::with_capacity(described.keys.len());
-        for k in described.keys {
-            let src_path = k
-                .source
-                .as_ref()
-                .map(|s| s.path.clone())
-                .unwrap_or_default();
-            let src_kind = if src_path.is_empty() {
-                "inherited".to_string()
-            } else {
-                classify_config_kind(Path::new(&src_path), &global_file, scope)
-            };
-            let toml_meta = by_file.get(&src_path).and_then(|m| m.get(&k.key));
-            let provider_opt = toml_meta.and_then(|m| m.provider.clone());
-            let default_val = toml_meta.and_then(|m| m.default_value.clone());
-            let raw_val = by_file_raw
-                .get(&src_path)
-                .and_then(|m| m.get(&k.key))
-                .cloned();
-
-            // SECURITY INVARIANT: Only verified `plain` entries (or bare `default`-only fallback
-            // without a non-plain provider) may expose `plain_value`. Ciphertext/remote keys
-            // MUST ALWAYS have `is_plain = false` and `plain_value = None`.
-            let (is_plain, plain_value) = if let Some(ref p_name) = provider_opt {
-                if provider_types.get(p_name).map(String::as_str) == Some("plain") {
-                    (true, raw_val.or_else(|| default_val.clone()))
-                } else {
-                    (false, None)
-                }
-            } else if raw_val.is_some() {
-                if matches!(default_provider_type.as_deref(), None | Some("plain")) {
-                    (true, raw_val)
-                } else {
-                    (false, None)
-                }
-            } else if default_val.is_some() {
-                (true, default_val.clone())
-            } else {
-                (false, None)
-            };
-
-            let (description, attributes) = match k.description {
-                Some(raw_desc) => config_editor::parse_description_and_attributes(Some(&raw_desc)),
-                None => (
-                    toml_meta.and_then(|m| m.description.clone()),
-                    toml_meta
-                        .map(|m| m.attributes.clone())
-                        .unwrap_or_default(),
-                ),
-            };
-
-            results.push(SecretMetadata {
-                key: k.key,
-                provider: provider_opt,
-                description,
-                attributes,
-                if_missing: toml_meta.and_then(|m| m.if_missing.clone()),
-                default_value: default_val,
-                url: toml_meta.and_then(|m| m.url.clone()),
-                as_file: k.as_file,
-                env_injectable: k.env,
-                source_path: src_path,
-                source_kind: src_kind,
-                is_plain,
-                plain_value,
-            });
-        }
-
-        Ok(results)
+        let mut classifier = PathClassifier::new(&global_file, scope);
+        let mut parsed_cache = HashMap::new();
+        build_secrets_metadata(
+            out,
+            prof,
+            effective_providers,
+            &mut classifier,
+            &mut parsed_cache,
+        )
     }
 
     fn resolve_or_create_plain_provider(
@@ -1010,38 +1057,9 @@ if (-not $exists) {
         let cf_refs: Vec<&str> = cf_args.iter().map(String::as_str).collect();
         let cf_out = self.exec_fnox(custom_bin, Some(&cwd), &cf_refs, None, false)?;
 
-        let mut files: Vec<PathBuf> = Vec::new();
-        if cf_out.status_code == 0 {
-            for line in cf_out.stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                files.push(PathBuf::from(line));
-            }
-        } else if global_file.exists() {
-            files.push(global_file.clone());
-        }
-
-        let mut merged: BTreeMap<String, ProviderInfo> = BTreeMap::new();
-        let mut effective_default: Option<String> = None;
-
-        for path in files {
-            let kind = classify_config_kind(&path, &global_file, scope);
-            if let Ok(parsed) = config_editor::inspect_config_file(&path, &kind, prof) {
-                if effective_default.is_none() {
-                    effective_default = parsed.default_provider;
-                }
-                for p in parsed.providers {
-                    merged.entry(p.name.clone()).or_insert(p);
-                }
-            }
-        }
-
-        let mut list: Vec<ProviderInfo> = merged
-            .into_values()
-            .map(|mut p| {
-                p.is_default = effective_default.as_deref() == Some(p.name.as_str());
-                p
-            })
-            .collect();
-        list.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut classifier = PathClassifier::new(&global_file, scope);
+        let (list, _) =
+            parse_config_files_output(&cf_out, &global_file, prof, &mut classifier);
         Ok(list)
     }
 
@@ -1284,7 +1302,21 @@ pub fn parse_rfc3339_utc_ms(ts: &str) -> Option<i64> {
     Some(secs * 1000 + frac_ms - offset_ms)
 }
 
-fn resolve_audit_scope_label(config_path: &str, global_config_dir: &Path) -> String {
+fn parent_dir_label(parent: &Path, fallback: &str) -> String {
+    parent
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+fn resolve_audit_scope_label_cached(
+    config_path: &str,
+    global_config_dir: &Path,
+    canon_global: Option<&Path>,
+    cache: &mut HashMap<PathBuf, String>,
+) -> String {
     let trimmed = config_path.trim();
     if trimmed.is_empty() {
         return "—".into();
@@ -1293,22 +1325,22 @@ fn resolve_audit_scope_label(config_path: &str, global_config_dir: &Path) -> Str
     let Some(parent) = cfg.parent() else {
         return "—".into();
     };
-    if parent == global_config_dir {
-        return "全局".into();
+    if let Some(cached) = cache.get(parent) {
+        return cached.clone();
     }
-    if let (Ok(canon_parent), Ok(canon_global)) =
-        (fs::canonicalize(parent), fs::canonicalize(global_config_dir))
-    {
-        if canon_parent == canon_global {
-            return "全局".into();
+    let label = if parent == global_config_dir {
+        "全局".into()
+    } else if let (Ok(canon_parent), Some(cg)) = (fs::canonicalize(parent), canon_global) {
+        if canon_parent.as_path() == cg {
+            "全局".into()
+        } else {
+            parent_dir_label(parent, trimmed)
         }
-    }
-    parent
-        .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| trimmed.to_string())
+    } else {
+        parent_dir_label(parent, trimmed)
+    };
+    cache.insert(parent.to_path_buf(), label.clone());
+    label
 }
 
 pub fn enrich_audit_entries(
@@ -1319,9 +1351,16 @@ pub fn enrich_audit_entries(
 ) -> Vec<AuditEntry> {
     const MATCH_TOLERANCE_MS: i64 = 2_000;
     let mut used = vec![false; desktop_events.len()];
+    let canon_global = fs::canonicalize(global_config_dir).ok();
+    let mut scope_label_cache: HashMap<PathBuf, String> = HashMap::new();
 
     for entry in &mut entries {
-        entry.scope_label = resolve_audit_scope_label(&entry.config, global_config_dir);
+        entry.scope_label = resolve_audit_scope_label_cached(
+            &entry.config,
+            global_config_dir,
+            canon_global.as_deref(),
+            &mut scope_label_cache,
+        );
         match entry.command.as_str() {
             "mcp" => {
                 entry.origin = "mcp".into();
@@ -1558,34 +1597,284 @@ fn partition_dotenv_lines(
     )
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
-    if a == b {
-        return true;
+fn canon_or_owned(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+struct PathClassifier {
+    global_raw: PathBuf,
+    global_canon: Option<PathBuf>,
+    local_raws: Vec<PathBuf>,
+    local_canons: Vec<PathBuf>,
+    project_raws: Vec<PathBuf>,
+    project_canons: Vec<PathBuf>,
+    memo: HashMap<PathBuf, String>,
+}
+
+impl PathClassifier {
+    fn new(global_file: &Path, scope: &ScopeTarget) -> Self {
+        let (local_raws, project_raws) = match scope {
+            ScopeTarget::Project { path: proj } => {
+                let proj_path = Path::new(proj);
+                (
+                    vec![
+                        proj_path.join("fnox.local.toml"),
+                        proj_path.join(".fnox.local.toml"),
+                    ],
+                    vec![proj_path.join("fnox.toml"), proj_path.join(".fnox.toml")],
+                )
+            }
+            ScopeTarget::Global => (Vec::new(), Vec::new()),
+        };
+        let local_canons = local_raws
+            .iter()
+            .filter_map(|p| fs::canonicalize(p).ok())
+            .collect();
+        let project_canons = project_raws
+            .iter()
+            .filter_map(|p| fs::canonicalize(p).ok())
+            .collect();
+
+        Self {
+            global_raw: global_file.to_path_buf(),
+            global_canon: fs::canonicalize(global_file).ok(),
+            local_raws,
+            local_canons,
+            project_raws,
+            project_canons,
+            memo: HashMap::new(),
+        }
     }
-    match (fs::canonicalize(a), fs::canonicalize(b)) {
-        (Ok(ca), Ok(cb)) => ca == cb,
-        _ => false,
+
+    fn classify(&mut self, path: &Path) -> String {
+        if let Some(cached) = self.memo.get(path) {
+            return cached.clone();
+        }
+
+        let kind = if path == self.global_raw {
+            "global"
+        } else if self.local_raws.iter().any(|p| p == path) {
+            "local"
+        } else if self.project_raws.iter().any(|p| p == path) {
+            "project"
+        } else if let Ok(canon) = fs::canonicalize(path) {
+            if self.global_canon.as_ref() == Some(&canon) {
+                "global"
+            } else if self.local_canons.iter().any(|p| p == &canon) {
+                "local"
+            } else if self.project_canons.iter().any(|p| p == &canon) {
+                "project"
+            } else {
+                "inherited"
+            }
+        } else {
+            "inherited"
+        };
+
+        let result = kind.to_string();
+        self.memo.insert(path.to_path_buf(), result.clone());
+        result
     }
 }
 
-fn classify_config_kind(path: &Path, global_file: &Path, scope: &ScopeTarget) -> String {
-    if same_path(path, global_file) {
-        return "global".into();
+struct ParsedFileEntry {
+    kind: String,
+    secrets: BTreeMap<String, SecretMetadata>,
+    raw_values: BTreeMap<String, String>,
+}
+
+fn inspect_to_entry(path: &Path, kind: String, prof: &str) -> Option<ParsedFileEntry> {
+    let parsed = config_editor::inspect_config_file(path, &kind, prof).ok()?;
+    let mut secrets = BTreeMap::new();
+    for s in parsed.secrets {
+        secrets.insert(s.key.clone(), s);
     }
-    if let ScopeTarget::Project { path: proj } = scope {
-        let proj_path = Path::new(proj);
-        if same_path(path, &proj_path.join("fnox.local.toml"))
-            || same_path(path, &proj_path.join(".fnox.local.toml"))
-        {
-            return "local".into();
+    Some(ParsedFileEntry {
+        kind,
+        secrets,
+        raw_values: parsed.raw_values,
+    })
+}
+
+fn parse_config_files_output(
+    cf_out: &ExecOutput,
+    global_file: &Path,
+    prof: &str,
+    classifier: &mut PathClassifier,
+) -> (Vec<ProviderInfo>, HashMap<PathBuf, ParsedFileEntry>) {
+    let mut files: Vec<PathBuf> = Vec::new();
+    if cf_out.status_code == 0 {
+        for line in cf_out.stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            files.push(PathBuf::from(line));
         }
-        if same_path(path, &proj_path.join("fnox.toml"))
-            || same_path(path, &proj_path.join(".fnox.toml"))
-        {
-            return "project".into();
+    } else if global_file.exists() {
+        files.push(global_file.to_path_buf());
+    }
+
+    let mut merged: BTreeMap<String, ProviderInfo> = BTreeMap::new();
+    let mut effective_default: Option<String> = None;
+    let mut parsed_cache: HashMap<PathBuf, ParsedFileEntry> = HashMap::new();
+
+    for path in files {
+        let canon = canon_or_owned(&path);
+        if parsed_cache.contains_key(&canon) {
+            continue;
+        }
+        let kind = classifier.classify(&path);
+        if let Ok(parsed) = config_editor::inspect_config_file(&path, &kind, prof) {
+            if effective_default.is_none() {
+                effective_default = parsed.default_provider;
+            }
+            for p in parsed.providers {
+                merged.entry(p.name.clone()).or_insert(p);
+            }
+            let mut secrets = BTreeMap::new();
+            for s in parsed.secrets {
+                secrets.insert(s.key.clone(), s);
+            }
+            parsed_cache.insert(
+                canon,
+                ParsedFileEntry {
+                    kind,
+                    secrets,
+                    raw_values: parsed.raw_values,
+                },
+            );
         }
     }
-    "inherited".into()
+
+    let mut list: Vec<ProviderInfo> = merged
+        .into_values()
+        .map(|mut p| {
+            p.is_default = effective_default.as_deref() == Some(p.name.as_str());
+            p
+        })
+        .collect();
+    list.sort_by(|a, b| a.name.cmp(&b.name));
+    (list, parsed_cache)
+}
+
+fn build_secrets_metadata(
+    out: ExecOutput,
+    prof: &str,
+    effective_providers: &[ProviderInfo],
+    classifier: &mut PathClassifier,
+    parsed_cache: &mut HashMap<PathBuf, ParsedFileEntry>,
+) -> Result<Vec<SecretMetadata>, String> {
+    if out.status_code != 0 {
+        if out.stdout.contains("No configuration file found")
+            || out.stderr.contains("No configuration file found")
+        {
+            return Ok(Vec::new());
+        }
+        return Err(clean_cli_error(&out));
+    }
+
+    let described: EnvDescribeJson = serde_json::from_str(out.stdout.trim())
+        .map_err(|e| format!("Failed to parse fnox env --describe output: {e}"))?;
+
+    let provider_types: BTreeMap<String, String> = effective_providers
+        .iter()
+        .map(|p| (p.name.clone(), p.provider_type.clone()))
+        .collect();
+    let default_provider_type: Option<String> = effective_providers
+        .iter()
+        .find(|p| p.is_default)
+        .map(|p| p.provider_type.clone());
+
+    let mut src_to_canon: HashMap<String, PathBuf> = HashMap::new();
+    for k in &described.keys {
+        if let Some(src) = &k.source {
+            if !src_to_canon.contains_key(&src.path) {
+                let src_p = Path::new(&src.path);
+                let canon = canon_or_owned(src_p);
+                if !parsed_cache.contains_key(&canon) {
+                    let kind = classifier.classify(src_p);
+                    let entry = inspect_to_entry(src_p, kind.clone(), prof).unwrap_or_else(|| {
+                        ParsedFileEntry {
+                            kind,
+                            secrets: BTreeMap::new(),
+                            raw_values: BTreeMap::new(),
+                        }
+                    });
+                    parsed_cache.insert(canon.clone(), entry);
+                }
+                src_to_canon.insert(src.path.clone(), canon);
+            }
+        }
+    }
+
+    let mut results = Vec::with_capacity(described.keys.len());
+    for k in described.keys {
+        let src_path = k
+            .source
+            .as_ref()
+            .map(|s| s.path.clone())
+            .unwrap_or_default();
+        let entry = src_to_canon
+            .get(&src_path)
+            .and_then(|canon| parsed_cache.get(canon));
+        let src_kind = if src_path.is_empty() {
+            "inherited".to_string()
+        } else {
+            entry
+                .map(|e| e.kind.clone())
+                .unwrap_or_else(|| classifier.classify(Path::new(&src_path)))
+        };
+        let toml_meta = entry.and_then(|e| e.secrets.get(&k.key));
+        let provider_opt = toml_meta.and_then(|m| m.provider.clone());
+        let default_val = toml_meta.and_then(|m| m.default_value.clone());
+        let raw_val = entry.and_then(|e| e.raw_values.get(&k.key)).cloned();
+
+        // SECURITY INVARIANT: Only verified `plain` entries (or bare `default`-only fallback
+        // without a non-plain provider) may expose `plain_value`. Ciphertext/remote keys
+        // MUST ALWAYS have `is_plain = false` and `plain_value = None`.
+        let (is_plain, plain_value) = if let Some(ref p_name) = provider_opt {
+            if provider_types.get(p_name).map(String::as_str) == Some("plain") {
+                (true, raw_val.or_else(|| default_val.clone()))
+            } else {
+                (false, None)
+            }
+        } else if raw_val.is_some() {
+            if matches!(default_provider_type.as_deref(), None | Some("plain")) {
+                (true, raw_val)
+            } else {
+                (false, None)
+            }
+        } else if default_val.is_some() {
+            (true, default_val.clone())
+        } else {
+            (false, None)
+        };
+
+        let (description, attributes) = match k.description {
+            Some(raw_desc) => config_editor::parse_description_and_attributes(Some(&raw_desc)),
+            None => (
+                toml_meta.and_then(|m| m.description.clone()),
+                toml_meta
+                    .map(|m| m.attributes.clone())
+                    .unwrap_or_default(),
+            ),
+        };
+
+        results.push(SecretMetadata {
+            key: k.key,
+            provider: provider_opt,
+            description,
+            attributes,
+            if_missing: toml_meta.and_then(|m| m.if_missing.clone()),
+            default_value: default_val,
+            url: toml_meta.and_then(|m| m.url.clone()),
+            as_file: k.as_file,
+            env_injectable: k.env,
+            source_path: src_path,
+            source_kind: src_kind,
+            is_plain,
+            plain_value,
+        });
+    }
+
+    Ok(results)
 }
 
 fn build_profile_args(scope: &ScopeTarget, profile: &str, tail: &[&str]) -> Vec<String> {
@@ -2429,6 +2718,190 @@ mod tests {
             let parsed: AuditEntry = serde_json::from_str(line).unwrap();
             assert_eq!(parsed.secret, format!("KEY_{:02}", 40 + idx));
         }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn runner_cache_populates_and_invalidates_cleanly() {
+        let (root, runner) = isolated_runner("cache_lifecycle");
+        let first = runner.system_status(None);
+        if !first.fnox_found {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+
+        {
+            let guard = runner.cache.lock().unwrap();
+            assert!(guard.resolved_binary.is_some());
+            assert!(guard.cli_in_path.is_some());
+            assert!(guard.version.is_some());
+        }
+
+        let second = runner.system_status(None);
+        assert_eq!(first.fnox_path, second.fnox_path);
+        assert_eq!(first.fnox_version, second.fnox_version);
+        assert_eq!(first.cli_in_path, second.cli_in_path);
+
+        runner.invalidate_cache();
+        {
+            let guard = runner.cache.lock().unwrap();
+            assert!(guard.resolved_binary.is_none());
+            assert!(guard.cli_in_path.is_none());
+            assert!(guard.version.is_none());
+        }
+
+        let third = runner.system_status(None);
+        assert_eq!(first.fnox_path, third.fnox_path);
+        assert_eq!(first.fnox_version, third.fnox_version);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parallel_load_scope_bundle_classifies_global_project_and_local_sources() {
+        let (root, runner) = isolated_runner("parallel_bundle");
+        if !runner.system_status(None).fnox_found {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+
+        config_editor::quick_setup_global(&runner.global_config_dir(), "age", false).unwrap();
+        let proj_path = root.join("proj");
+        let proj_scope = ScopeTarget::Project {
+            path: proj_path.to_string_lossy().to_string(),
+        };
+
+        runner
+            .set_secret(
+                None,
+                &SetSecretRequest {
+                    scope: ScopeTarget::Global,
+                    target_file: TargetConfigFile::Global,
+                    profile: "default".into(),
+                    key: "GLOBAL_VAR".into(),
+                    value: "g_val".into(),
+                    provider: None,
+                    description: None,
+                    attributes: Vec::new(),
+                    if_missing: Some("error".into()),
+                    url: None,
+                    default_value: None,
+                    as_plain: true,
+                },
+            )
+            .unwrap();
+        runner
+            .set_secret(
+                None,
+                &SetSecretRequest {
+                    scope: proj_scope.clone(),
+                    target_file: TargetConfigFile::ProjectMain,
+                    profile: "default".into(),
+                    key: "PROJECT_VAR".into(),
+                    value: "p_val".into(),
+                    provider: None,
+                    description: None,
+                    attributes: Vec::new(),
+                    if_missing: Some("error".into()),
+                    url: None,
+                    default_value: None,
+                    as_plain: false,
+                },
+            )
+            .unwrap();
+        runner
+            .set_secret(
+                None,
+                &SetSecretRequest {
+                    scope: proj_scope.clone(),
+                    target_file: TargetConfigFile::ProjectLocal,
+                    profile: "default".into(),
+                    key: "LOCAL_VAR".into(),
+                    value: "l_val".into(),
+                    provider: None,
+                    description: None,
+                    attributes: Vec::new(),
+                    if_missing: Some("error".into()),
+                    url: None,
+                    default_value: None,
+                    as_plain: true,
+                },
+            )
+            .unwrap();
+
+        let global_bundle = runner
+            .load_scope_bundle(None, &ScopeTarget::Global, "default")
+            .unwrap();
+        assert!(global_bundle.overview.initialized);
+        assert_eq!(global_bundle.secrets.len(), 1);
+        assert_eq!(global_bundle.secrets[0].key, "GLOBAL_VAR");
+        assert_eq!(global_bundle.secrets[0].source_kind, "global");
+        assert!(!global_bundle.providers.is_empty());
+
+        let proj_bundle = runner
+            .load_scope_bundle(None, &proj_scope, "default")
+            .unwrap();
+        assert!(proj_bundle.overview.initialized);
+        assert_eq!(proj_bundle.overview.secret_count, 3);
+        assert!(proj_bundle
+            .overview
+            .profiles
+            .iter()
+            .any(|p| p.name == "default"));
+
+        let kind_of = |key: &str| {
+            proj_bundle
+                .secrets
+                .iter()
+                .find(|s| s.key == key)
+                .map(|s| s.source_kind.as_str())
+                .unwrap()
+        };
+        assert_eq!(kind_of("GLOBAL_VAR"), "global");
+        assert_eq!(kind_of("PROJECT_VAR"), "project");
+        assert_eq!(kind_of("LOCAL_VAR"), "local");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn enrich_audit_entries_resolves_global_and_project_scope_labels_consistently() {
+        let (root, _runner) = isolated_runner("audit_scope_cache");
+        let global_dir = root.join("global_cfg");
+        let proj_dir = root.join("alpha-service");
+        fs::create_dir_all(&global_dir).unwrap();
+        fs::create_dir_all(&proj_dir).unwrap();
+
+        let global_cfg = global_dir.join("config.toml").to_string_lossy().to_string();
+        let proj_cfg = proj_dir.join("fnox.toml").to_string_lossy().to_string();
+
+        let make_entry = |cfg: &str| AuditEntry {
+            ts: "2026-12-10T10:00:00Z".into(),
+            command: "exec".into(),
+            profile: vec!["default".into()],
+            config: cfg.into(),
+            secret: "API_KEY".into(),
+            provider: "age".into(),
+            cached: false,
+            origin: String::new(),
+            desktop_action: None,
+            scope_label: String::new(),
+        };
+
+        let raw = vec![
+            make_entry(&global_cfg),
+            make_entry(&proj_cfg),
+            make_entry(&global_cfg),
+            make_entry(&proj_cfg),
+            make_entry(""),
+        ];
+        let enriched = enrich_audit_entries(raw, &global_dir, 0, &[]);
+        assert_eq!(enriched[0].scope_label, "全局");
+        assert_eq!(enriched[1].scope_label, "alpha-service");
+        assert_eq!(enriched[2].scope_label, "全局");
+        assert_eq!(enriched[3].scope_label, "alpha-service");
+        assert_eq!(enriched[4].scope_label, "—");
 
         let _ = fs::remove_dir_all(&root);
     }

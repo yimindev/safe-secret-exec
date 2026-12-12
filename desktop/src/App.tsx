@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AlertCircle, ShieldAlert, ShieldCheck, Terminal } from "lucide-react";
 import { api } from "./api";
 import { AuditView } from "./components/AuditView";
@@ -111,6 +112,31 @@ export function App() {
   );
 
   useEffect(() => {
+    let shown = false;
+    let raf1 = 0;
+    let raf2 = 0;
+
+    const revealWindow = () => {
+      if (shown) return;
+      shown = true;
+      void getCurrentWindow()
+        .show()
+        .catch(() => {});
+    };
+
+    const fallbackTimer = window.setTimeout(revealWindow, 150);
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(revealWindow);
+    });
+
+    return () => {
+      window.clearTimeout(fallbackTimer);
+      if (raf1) window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, []);
+
+  useEffect(() => {
     void loadBootstrap();
   }, [loadBootstrap]);
 
@@ -204,6 +230,8 @@ export function App() {
   const refreshCurrent = async () => {
     await Promise.all([loadBootstrap(), loadScopeData(scope, profile)]);
   };
+
+  const refreshScope = () => loadScopeData(scope, profile);
 
   const handleInstallBundledCli = async (): Promise<string> => {
     setInstallingCli(true);
@@ -417,7 +445,7 @@ export function App() {
               secrets={displaySecrets}
               providers={displayProviders}
               loading={isScopeLoading}
-              onRefresh={refreshCurrent}
+              onRefresh={refreshScope}
               onNavigateGlobal={() => handleSelectScope({ kind: "global" })}
               onError={setErrorBanner}
             />

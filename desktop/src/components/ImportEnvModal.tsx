@@ -1,6 +1,5 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { FileUp } from "lucide-react";
-import { api } from "../api";
 import type {
   DotenvPreviewItem,
   ImportDotenvRequest,
@@ -16,7 +15,35 @@ interface ImportEnvModalProps {
   scope: ScopeTarget;
   profile: string;
   providers: ProviderInfo[];
+  existingKeys: string[];
   onImport: (req: ImportDotenvRequest) => Promise<void>;
+}
+
+function parseDotenvPreview(
+  content: string,
+  existingKeySet: ReadonlySet<string>,
+): DotenvPreviewItem[] {
+  const items: DotenvPreviewItem[] = [];
+  const seen = new Set<string>();
+  for (const rawLine of content.split(/\r?\n/)) {
+    let line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    if (line.startsWith("export ")) {
+      line = line.slice("export ".length).trim();
+    }
+    const eqIdx = line.indexOf("=");
+    if (eqIdx === -1) continue;
+    const key = line.slice(0, eqIdx).trim();
+    if (!key || /\s/.test(key)) continue;
+    if (!seen.has(key)) {
+      seen.add(key);
+      items.push({
+        key,
+        alreadyExists: existingKeySet.has(key),
+      });
+    }
+  }
+  return items;
 }
 
 export function ImportEnvModal({
@@ -25,6 +52,7 @@ export function ImportEnvModal({
   scope,
   profile,
   providers,
+  existingKeys,
   onImport,
 }: ImportEnvModalProps) {
   const [dotenvContent, setDotenvContent] = useState("");
@@ -32,18 +60,21 @@ export function ImportEnvModal({
   const [targetFile, setTargetFile] = useState<TargetConfigFile>(
     scope.kind === "global" ? "global" : "project_main",
   );
-  const [preview, setPreview] = useState<DotenvPreviewItem[]>([]);
   const [plainKeySet, setPlainKeySet] = useState<Set<string>>(() => new Set());
   const [dragging, setDragging] = useState(false);
   const [importing, setImporting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
   const encryptProviders = providers.filter((p) => p.providerType !== "plain");
+  const existingKeySet = useMemo(() => new Set(existingKeys), [existingKeys]);
+  const preview = useMemo(
+    () => (dotenvContent.trim() ? parseDotenvPreview(dotenvContent, existingKeySet) : []),
+    [dotenvContent, existingKeySet],
+  );
 
   useEffect(() => {
     if (open) {
       setDotenvContent("");
-      setPreview([]);
       setPlainKeySet(new Set());
       setErr(null);
       setTargetFile(scope.kind === "global" ? "global" : "project_main");
@@ -53,24 +84,15 @@ export function ImportEnvModal({
     } else {
       // Clear sensitive dotenv buffer when closed
       setDotenvContent("");
-      setPreview([]);
       setPlainKeySet(new Set());
     }
   }, [open, scope, providers]);
 
-  const handlePreview = async (content: string) => {
+  const handleContentChange = (content: string) => {
     setDotenvContent(content);
     setErr(null);
     if (!content.trim()) {
-      setPreview([]);
       setPlainKeySet(new Set());
-      return;
-    }
-    try {
-      const items = await api.previewDotenv(scope, profile, content);
-      setPreview(items);
-    } catch (error) {
-      setErr(String(error));
     }
   };
 
@@ -112,7 +134,6 @@ export function ImportEnvModal({
         plainKeys,
       });
       setDotenvContent("");
-      setPreview([]);
       setPlainKeySet(new Set());
       onClose();
     } catch (error) {
@@ -142,7 +163,7 @@ export function ImportEnvModal({
                   const file = e.target.files?.[0];
                   if (!file) return;
                   const text = await file.text();
-                  await handlePreview(text);
+                  handleContentChange(text);
                 }}
               />
             </label>
@@ -151,7 +172,7 @@ export function ImportEnvModal({
             id="dotenv-textarea"
             rows={5}
             value={dotenvContent}
-            onChange={(e) => void handlePreview(e.target.value)}
+            onChange={(e) => handleContentChange(e.target.value)}
             onDragOver={(e) => {
               e.preventDefault();
               setDragging(true);
@@ -163,7 +184,7 @@ export function ImportEnvModal({
               const file = e.dataTransfer.files?.[0];
               if (!file) return;
               const text = await file.text();
-              await handlePreview(text);
+              handleContentChange(text);
             }}
             placeholder={"OPENAI_BASE_URL=https://api.openai.com/v1\nOPENAI_API_KEY=sk-..."}
             autoCorrect="off"

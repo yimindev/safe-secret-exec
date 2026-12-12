@@ -24,15 +24,16 @@ fn custom_fnox(state: &State<'_, AppState>) -> Result<Option<String>, String> {
     Ok(guard.preferences().custom_fnox_path)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_system_status(state: State<'_, AppState>) -> Result<SystemStatus, String> {
     let custom = custom_fnox(&state)?;
     Ok(state.runner.system_status(custom.as_deref()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn install_bundled_cli(state: State<'_, AppState>) -> Result<InstallCliResult, String> {
     let message = state.runner.install_bundled_fnox_to_cli()?;
+    state.runner.invalidate_cache();
     let custom = custom_fnox(&state)?;
     let status = state.runner.system_status(custom.as_deref());
     Ok(InstallCliResult { message, status })
@@ -52,11 +53,15 @@ pub fn update_preferences(
     state: State<'_, AppState>,
     preferences: AppPreferences,
 ) -> Result<AppPreferences, String> {
-    let mut guard = state
-        .store
-        .lock()
-        .map_err(|_| "Internal state lock poisoned".to_string())?;
-    guard.update_preferences(preferences)
+    let updated = {
+        let mut guard = state
+            .store
+            .lock()
+            .map_err(|_| "Internal state lock poisoned".to_string())?;
+        guard.update_preferences(preferences)?
+    };
+    state.runner.invalidate_cache();
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -77,7 +82,7 @@ pub fn remove_project(state: State<'_, AppState>, path: String) -> Result<AppPre
     guard.remove_project(&path)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn quick_setup_global(
     state: State<'_, AppState>,
     storage_mode: String,
@@ -86,7 +91,7 @@ pub fn quick_setup_global(
     config_editor::quick_setup_global(&state.runner.global_config_dir(), &storage_mode, touch_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn enable_builtin_provider(
     state: State<'_, AppState>,
     storage_mode: String,
@@ -103,7 +108,7 @@ pub fn enable_builtin_provider(
     Ok(state.runner.system_status(custom.as_deref()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_default_provider(
     state: State<'_, AppState>,
     source_path: Option<String>,
@@ -121,7 +126,7 @@ pub fn set_default_provider(
     Ok(state.runner.system_status(custom.as_deref()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn load_scope_bundle(
     state: State<'_, AppState>,
     scope: ScopeTarget,
@@ -133,7 +138,7 @@ pub fn load_scope_bundle(
         .load_scope_bundle(custom.as_deref(), &scope, &profile)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_scope_overview(
     state: State<'_, AppState>,
     scope: ScopeTarget,
@@ -145,7 +150,7 @@ pub fn get_scope_overview(
         .scope_overview(custom.as_deref(), &scope, &profile)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn run_check(
     state: State<'_, AppState>,
     scope: ScopeTarget,
@@ -155,7 +160,7 @@ pub fn run_check(
     state.runner.check_scope(custom.as_deref(), &scope, &profile)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_secrets_metadata(
     state: State<'_, AppState>,
     scope: ScopeTarget,
@@ -167,13 +172,13 @@ pub fn list_secrets_metadata(
         .list_secrets_metadata(custom.as_deref(), &scope, &profile)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_secret(state: State<'_, AppState>, request: SetSecretRequest) -> Result<(), String> {
     let custom = custom_fnox(&state)?;
     state.runner.set_secret(custom.as_deref(), &request)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_secret_meta(request: UpdateSecretMetaRequest) -> Result<(), String> {
     config_editor::update_secret_metadata(
         &PathBuf::from(&request.source_path),
@@ -186,7 +191,7 @@ pub fn update_secret_meta(request: UpdateSecretMetaRequest) -> Result<(), String
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_secret(
     state: State<'_, AppState>,
     scope: ScopeTarget,
@@ -200,7 +205,7 @@ pub fn remove_secret(
         .remove_secret(custom.as_deref(), &scope, target_file, &profile, &key)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn reveal_secret(
     state: State<'_, AppState>,
     scope: ScopeTarget,
@@ -225,7 +230,7 @@ pub fn reveal_secret(
     Ok(val)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn preview_dotenv(
     state: State<'_, AppState>,
     scope: ScopeTarget,
@@ -238,7 +243,7 @@ pub fn preview_dotenv(
         .preview_dotenv_keys(custom.as_deref(), &scope, &profile, &dotenv_content)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn import_dotenv(
     state: State<'_, AppState>,
     request: ImportDotenvRequest,
@@ -247,7 +252,7 @@ pub fn import_dotenv(
     state.runner.import_dotenv(custom.as_deref(), &request)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_providers(
     state: State<'_, AppState>,
     scope: ScopeTarget,
@@ -259,7 +264,7 @@ pub fn list_providers(
         .list_providers(custom.as_deref(), &scope, &profile)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_provider(
     source_path: String,
     profile: String,
@@ -268,7 +273,7 @@ pub fn delete_provider(
     config_editor::remove_provider(&PathBuf::from(source_path), &profile, &name)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn test_provider(
     state: State<'_, AppState>,
     scope: ScopeTarget,
@@ -281,13 +286,13 @@ pub fn test_provider(
         .test_provider(custom.as_deref(), &scope, &profile, &name)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_audit_config(state: State<'_, AppState>) -> Result<AuditConfig, String> {
     let custom = custom_fnox(&state)?;
     state.runner.get_audit_config(custom.as_deref())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_audit_config(
     state: State<'_, AppState>,
     enabled: bool,
@@ -299,7 +304,7 @@ pub fn save_audit_config(
     state.runner.get_audit_config(custom.as_deref())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn query_audit_logs(
     state: State<'_, AppState>,
     request: AuditQueryRequest,

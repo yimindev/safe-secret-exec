@@ -121,7 +121,7 @@ export function AuditView({
     return () => {
       onLoadingChange(false);
     };
-  }, [scope, debouncedSecret, commandFilter, refreshSeq, auditEnabled, onLoadingChange, onError]);
+  }, [scope, debouncedSecret, commandFilter, refreshSeq, onLoadingChange, onError]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3.5">

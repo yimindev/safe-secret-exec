@@ -2,6 +2,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
@@ -684,6 +685,7 @@ export function SecretsView({
   const [inheritedExpanded, setInheritedExpanded] = useState(false);
 
   const inheritedPanelId = useId();
+  const existingKeys = useMemo(() => secrets.map((s) => s.key), [secrets]);
 
   // Silent security hygiene: clear in-memory revealed values on blur, hidden tab, or scope/profile change.
   useEffect(() => {
@@ -1078,6 +1080,7 @@ export function SecretsView({
         scope={scope}
         profile={profile}
         providers={providers}
+        existingKeys={existingKeys}
         onImport={async (req: ImportDotenvRequest) => {
           await api.importDotenv(req);
           await onRefresh();
