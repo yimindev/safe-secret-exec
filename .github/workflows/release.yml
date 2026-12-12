@@ -112,6 +112,8 @@ jobs:
               rm -rf "$STAGE"
             fi
 
+            codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+
             if [[ -f "$BUILT_TAR" && -f "$BUILT_SIG" ]]; then
               cp "$BUILT_TAR" "$OUT_TAR"
               cp "$BUILT_SIG" "${OUT_TAR}.sig"

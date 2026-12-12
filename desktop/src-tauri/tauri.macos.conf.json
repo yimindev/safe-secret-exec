@@ -5,7 +5,8 @@
       "resources/zh-Hans.lproj": "zh-Hans.lproj"
     },
     "macOS": {
-      "minimumSystemVersion": "11.0"
+      "minimumSystemVersion": "11.0",
+      "signingIdentity": "-"
     }
   }
 }
