@@ -17,6 +17,7 @@ interface SidebarProps {
   viewMode: ViewMode;
   onSelectViewMode: (mode: ViewMode) => void;
   systemStatus: SystemStatus | null;
+  hasUpdate?: boolean;
   onOpenSettings: () => void;
 }
 
@@ -29,6 +30,7 @@ export function Sidebar({
   viewMode,
   onSelectViewMode,
   systemStatus,
+  hasUpdate = false,
   onOpenSettings,
 }: SidebarProps) {
   const isGlobal = scope.kind === "global";
@@ -143,10 +145,16 @@ export function Sidebar({
             <Settings className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>设置</span>
           </span>
-          {systemStatus && !systemStatus.fnoxFound && (
+          {systemStatus && !systemStatus.fnoxFound ? (
             <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] text-rose-600 ring-1 ring-rose-200">
               未检测到 fnox
             </span>
+          ) : (
+            hasUpdate && (
+              <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] text-emerald-700 ring-1 ring-emerald-200">
+                新版本
+              </span>
+            )
           )}
         </button>
       </div>

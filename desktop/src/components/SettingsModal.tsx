@@ -1,13 +1,16 @@
 import { useEffect, useState } from "react";
 import {
   CheckCircle2,
+  Download,
   FileKey2,
   Fingerprint,
   KeyRound,
+  RefreshCw,
   Stethoscope,
   Trash2,
 } from "lucide-react";
 import { api } from "../api";
+import type { AppUpdaterState } from "../hooks/useAppUpdater";
 import type {
   AppPreferences,
   CheckReport,
@@ -25,6 +28,7 @@ interface SettingsModalProps {
   preferences: AppPreferences;
   systemStatus: SystemStatus | null;
   providers: ProviderInfo[];
+  updater: AppUpdaterState;
   onSavePreferences: (next: AppPreferences) => Promise<void>;
   onEnableBuiltinProvider: (
     mode: "age" | "keychain",
@@ -48,6 +52,7 @@ export function SettingsModal({
   preferences,
   systemStatus,
   providers,
+  updater,
   onSavePreferences,
   onEnableBuiltinProvider,
   onSetDefaultProvider,
@@ -378,6 +383,99 @@ export function SettingsModal({
               {testResult.name}: {testResult.success ? "正常" : testResult.message}
             </div>
           )}
+        </section>
+
+        <section className="space-y-2.5">
+          <h3 className="text-xs font-medium text-slate-700">应用更新</h3>
+          <div className="rounded-xl border border-slate-200 bg-white p-3 text-xs">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-2.5">
+                {updater.status === "checking" ||
+                updater.status === "downloading" ||
+                updater.status === "installing" ? (
+                  <RefreshCw className="h-4 w-4 shrink-0 animate-spin text-emerald-600" aria-hidden="true" />
+                ) : (
+                  <Download className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
+                )}
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono font-medium text-slate-900">
+                      fnox UI v{systemStatus?.appVersion ?? "0.3.1"}
+                    </span>
+                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                      {systemStatus?.bundledFnoxPath ? "完整版" : "轻量版"}
+                    </span>
+                  </div>
+                  <div
+                    className={`mt-0.5 text-[11px] ${
+                      updater.status === "error"
+                        ? "text-rose-600"
+                        : updater.status === "available"
+                          ? "text-emerald-700"
+                          : "text-slate-500"
+                    }`}
+                  >
+                    {updater.status === "checking"
+                      ? "正在检查更新..."
+                      : updater.status === "up-to-date"
+                        ? "已是最新版本"
+                        : updater.status === "available"
+                          ? `发现新版本 v${updater.availableVersion}`
+                          : updater.status === "downloading"
+                            ? `正在下载 v${updater.availableVersion}${updater.progress !== null ? ` (${updater.progress}%)` : "..."}`
+                            : updater.status === "installing"
+                              ? `正在安装 v${updater.availableVersion} 并重启...`
+                              : updater.status === "error"
+                                ? `检查或更新失败: ${updater.error ?? "未知错误"}`
+                                : "自动更新会在启动时静默检查"}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                {updater.availableVersion &&
+                (updater.status === "available" ||
+                  updater.status === "downloading" ||
+                  updater.status === "installing" ||
+                  updater.status === "error") ? (
+                  <button
+                    type="button"
+                    disabled={
+                      updater.status === "downloading" || updater.status === "installing"
+                    }
+                    onClick={() => void updater.installUpdate()}
+                    className="rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    {updater.status === "downloading"
+                      ? "下载中..."
+                      : updater.status === "installing"
+                        ? "安装中..."
+                        : updater.status === "error"
+                          ? "重试更新"
+                          : "立即更新"}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={updater.status === "checking"}
+                    onClick={() => void updater.checkForUpdate({ silent: false })}
+                    className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    {updater.status === "checking" ? "检查中..." : "检查更新"}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {updater.status === "downloading" && updater.progress !== null && (
+              <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                <div
+                  className="h-full bg-emerald-600 transition-all"
+                  style={{ width: `${updater.progress}%` }}
+                />
+              </div>
+            )}
+          </div>
         </section>
 
         <details className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">

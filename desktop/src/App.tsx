@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { AlertCircle, ShieldAlert, ShieldCheck, Terminal } from "lucide-react";
+import { AlertCircle, Download, RefreshCw, ShieldAlert, ShieldCheck, Terminal } from "lucide-react";
 import { api } from "./api";
 import { AuditView } from "./components/AuditView";
 import { SecretsView } from "./components/SecretsView";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
+import { useAppUpdater } from "./hooks/useAppUpdater";
 import type {
   AppPreferences,
   AuditConfig,
@@ -53,6 +54,13 @@ export function App() {
   const [auditToggling, setAuditToggling] = useState(false);
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditRefreshSeq, setAuditRefreshSeq] = useState(0);
+
+  const updater = useAppUpdater();
+  const hasPendingUpdate =
+    updater.status === "available" ||
+    updater.status === "downloading" ||
+    updater.status === "installing" ||
+    (updater.status === "error" && updater.availableVersion !== null);
 
   // Ephemeral RAM-only metadata cache & request sequence guard to prevent
   // stale/empty-state flashes when switching between projects.
@@ -275,6 +283,7 @@ export function App() {
         viewMode={viewMode}
         onSelectViewMode={setViewMode}
         systemStatus={systemStatus}
+        hasUpdate={hasPendingUpdate}
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
@@ -301,6 +310,82 @@ export function App() {
         />
 
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden px-5 py-4">
+          {!updater.bannerDismissed && hasPendingUpdate && updater.availableVersion && (
+            <div
+              role="status"
+              className={`mb-3 flex shrink-0 items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs ${
+                updater.status === "error"
+                  ? "border-rose-200 bg-rose-50 text-rose-800"
+                  : "border-emerald-200 bg-emerald-50 text-emerald-900"
+              }`}
+            >
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                {updater.status === "downloading" || updater.status === "installing" ? (
+                  <RefreshCw className="h-4 w-4 shrink-0 animate-spin text-emerald-600" aria-hidden="true" />
+                ) : (
+                  <Download
+                    className={`h-4 w-4 shrink-0 ${
+                      updater.status === "error" ? "text-rose-600" : "text-emerald-600"
+                    }`}
+                    aria-hidden="true"
+                  />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-medium">
+                    {updater.status === "downloading"
+                      ? `正在下载新版本 v${updater.availableVersion}${updater.progress !== null ? ` (${updater.progress}%)` : "..."}`
+                      : updater.status === "installing"
+                        ? `正在安装 v${updater.availableVersion} 并重启...`
+                        : updater.status === "error"
+                          ? `更新 v${updater.availableVersion} 失败: ${updater.error ?? "未知错误"}`
+                          : `发现新版本 v${updater.availableVersion}，可直接在应用内升级`}
+                  </div>
+                  {updater.status === "downloading" && updater.progress !== null && (
+                    <div className="mt-1.5 h-1 w-full max-w-xs overflow-hidden rounded-full bg-emerald-200/80">
+                      <div
+                        className="h-full bg-emerald-600 transition-all"
+                        style={{ width: `${updater.progress}%` }}
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={updater.status === "downloading" || updater.status === "installing"}
+                  onClick={() => void updater.installUpdate()}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-50 ${
+                    updater.status === "error"
+                      ? "bg-rose-600 hover:bg-rose-700"
+                      : "bg-emerald-600 hover:bg-emerald-700"
+                  }`}
+                >
+                  {updater.status === "downloading"
+                    ? "下载中..."
+                    : updater.status === "installing"
+                      ? "安装中..."
+                      : updater.status === "error"
+                        ? "重试更新"
+                        : "立即更新"}
+                </button>
+                {updater.status !== "downloading" && updater.status !== "installing" && (
+                  <button
+                    type="button"
+                    onClick={updater.dismissBanner}
+                    className={`rounded px-2 py-1 text-[11px] ${
+                      updater.status === "error"
+                        ? "text-rose-700 hover:bg-rose-100"
+                        : "text-emerald-700 hover:bg-emerald-100"
+                    }`}
+                  >
+                    稍后
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {systemStatus && !systemStatus.fnoxFound && (
             <div
               role="alert"
@@ -461,6 +546,7 @@ export function App() {
         preferences={prefs}
         systemStatus={systemStatus}
         providers={displayProviders}
+        updater={updater}
         onSavePreferences={async (next) => {
           const updated = await api.updatePreferences(next);
           setPrefs(updated);

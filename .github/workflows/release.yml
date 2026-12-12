@@ -45,8 +45,17 @@ jobs:
 
       - name: Build macOS Lite & Full DMGs
         shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+            echo "TAURI_SIGNING_PRIVATE_KEY secret is required to sign updater artifacts" >&2
+            exit 1
+          fi
+          export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}"
+
           # Prevent Spotlight indexing from locking mounted temporary DMG volumes on macOS runners
           sudo mdutil -a -i off || true
 
@@ -59,43 +68,67 @@ jobs:
             done
           }
 
-          build_dmg() {
+          build_macos_variant() {
             local TRIPLE="$1"
             local OUT_DMG="$2"
-            shift 2
+            local OUT_TAR="$3"
+            shift 3
             local BUNDLE_DIR="desktop/src-tauri/target/${TRIPLE}/release/bundle"
             local DMG_DIR="${BUNDLE_DIR}/dmg"
-            local APP_PATH="${BUNDLE_DIR}/macos/fnox UI.app"
+            local MACOS_DIR="${BUNDLE_DIR}/macos"
+            local APP_PATH="${MACOS_DIR}/fnox UI.app"
+            local BUILT_TAR="${MACOS_DIR}/fnox UI.app.tar.gz"
+            local BUILT_SIG="${BUILT_TAR}.sig"
+            local BUILT_DMG=""
 
             for attempt in 1 2; do
               detach_leftover_dmg
-              rm -rf "$DMG_DIR"
-              if pnpm --dir desktop tauri build --target "$TRIPLE" --ci "$@"; then
-                local BUILT_DMG
-                BUILT_DMG=$(find "$DMG_DIR" -maxdepth 1 -name '*.dmg' | head -n 1)
+              rm -rf "$DMG_DIR" "$MACOS_DIR"
+              if pnpm --dir desktop tauri build --target "$TRIPLE" --config src-tauri/tauri.updater.conf.json "$@" --ci; then
+                BUILT_DMG=$(find "$DMG_DIR" -maxdepth 1 -name '*.dmg' | head -n 1 || true)
                 if [[ -n "$BUILT_DMG" ]]; then
                   cp "$BUILT_DMG" "$OUT_DMG"
-                  return 0
+                  break
                 fi
               fi
               detach_leftover_dmg
               sleep 3
             done
 
-            # Fallback: if Tauri compiled fnox UI.app cleanly and only bundle_dmg.sh hit hdiutil Resource busy,
-            # create a compressed DMG directly from a staging folder without mounting a disk image.
-            if [[ ! -d "$APP_PATH" ]]; then
-              echo "fnox UI.app was not built for $TRIPLE" >&2
+            if [[ ! -f "$OUT_DMG" ]]; then
+              # Fallback: if Tauri compiled fnox UI.app cleanly and only bundle_dmg.sh hit hdiutil Resource busy,
+              # create a compressed DMG directly from a staging folder without mounting a disk image.
+              if [[ ! -d "$APP_PATH" ]]; then
+                echo "fnox UI.app was not built for $TRIPLE" >&2
+                return 1
+              fi
+              echo "bundle_dmg.sh failed with hdiutil busy; creating DMG directly via hdiutil create..."
+              local STAGE="/tmp/dmg-stage-${TRIPLE}"
+              rm -rf "$STAGE"
+              mkdir -p "$STAGE"
+              cp -pR "$APP_PATH" "$STAGE/"
+              ln -s /Applications "$STAGE/Applications"
+              hdiutil create -volname "fnox UI" -srcfolder "$STAGE" -ov -format UDZO "$OUT_DMG"
+              rm -rf "$STAGE"
+            fi
+
+            if [[ -f "$BUILT_TAR" && -f "$BUILT_SIG" ]]; then
+              cp "$BUILT_TAR" "$OUT_TAR"
+              cp "$BUILT_SIG" "${OUT_TAR}.sig"
+            else
+              if [[ ! -d "$APP_PATH" ]]; then
+                echo "fnox UI.app missing for updater tarball on $TRIPLE" >&2
+                return 1
+              fi
+              echo "Generating updater tarball and signature for $OUT_TAR..."
+              COPYFILE_DISABLE=1 tar -czf "$OUT_TAR" -C "$MACOS_DIR" "fnox UI.app"
+              pnpm --dir desktop tauri signer sign --app-version "$VERSION" "$OUT_TAR" >/dev/null
+            fi
+
+            if [[ ! -s "$OUT_TAR" || ! -s "${OUT_TAR}.sig" ]]; then
+              echo "Missing updater tarball or signature for $OUT_TAR" >&2
               return 1
             fi
-            echo "bundle_dmg.sh failed with hdiutil busy; creating DMG directly via hdiutil create..."
-            local STAGE="/tmp/dmg-stage-${TRIPLE}"
-            rm -rf "$STAGE"
-            mkdir -p "$STAGE"
-            cp -pR "$APP_PATH" "$STAGE/"
-            ln -s /Applications "$STAGE/Applications"
-            hdiutil create -volname "fnox UI" -srcfolder "$STAGE" -ov -format UDZO "$OUT_DMG"
-            rm -rf "$STAGE"
           }
 
           build_arch() {
@@ -104,7 +137,10 @@ jobs:
 
             # 1. Lite (UI only)
             rm -rf desktop/src-tauri/binaries
-            build_dmg "$TRIPLE" "release-artifacts/fnox-UI_${VERSION}_${ARCH}-lite.dmg"
+            build_macos_variant \
+              "$TRIPLE" \
+              "release-artifacts/fnox-UI_${VERSION}_${ARCH}-lite.dmg" \
+              "release-artifacts/fnox-UI_${VERSION}_${ARCH}-lite.app.tar.gz"
 
             # 2. Full (bundled fnox sidecar)
             mkdir -p desktop/src-tauri/binaries /tmp/fnox-dl
@@ -120,7 +156,11 @@ jobs:
             cp "$FNOX_BIN" "desktop/src-tauri/binaries/fnox-${TRIPLE}"
             chmod +x "desktop/src-tauri/binaries/fnox-${TRIPLE}"
 
-            build_dmg "$TRIPLE" "release-artifacts/fnox-UI_${VERSION}_${ARCH}-full.dmg" --config src-tauri/tauri.bundled.conf.json
+            build_macos_variant \
+              "$TRIPLE" \
+              "release-artifacts/fnox-UI_${VERSION}_${ARCH}-full.dmg" \
+              "release-artifacts/fnox-UI_${VERSION}_${ARCH}-full.app.tar.gz" \
+              --config src-tauri/tauri.bundled.conf.json
 
             rm -rf desktop/src-tauri/binaries
           }
@@ -132,7 +172,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-macos
-          path: release-artifacts/*.dmg
+          path: release-artifacts/*
 
   build-windows:
     name: Build (Windows x64)
@@ -166,8 +206,18 @@ jobs:
 
       - name: Build Windows Lite & Full installers
         shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           $ErrorActionPreference = "Stop"
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw "TAURI_SIGNING_PRIVATE_KEY secret is required to sign updater artifacts"
+          }
+          if ($null -eq $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) {
+            $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
+          }
+
           $version = node -p "require('./desktop/src-tauri/tauri.conf.json').version"
           $triple = "x86_64-pc-windows-msvc"
           $nsisDir = "desktop/src-tauri/target/$triple/release/bundle/nsis"
@@ -175,11 +225,14 @@ jobs:
 
           # 1. Lite (UI only)
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "desktop/src-tauri/binaries", $nsisDir
-          pnpm --dir desktop tauri build --target $triple --ci
+          pnpm --dir desktop tauri build --target $triple --config src-tauri/tauri.updater.conf.json --ci
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $liteExe = Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" | Select-Object -First 1
           if (-not $liteExe) { throw "Lite setup.exe not found" }
+          $liteSig = Get-Item "$($liteExe.FullName).sig" -ErrorAction SilentlyContinue
+          if (-not $liteSig) { throw "Lite setup.exe.sig not found" }
           Copy-Item $liteExe.FullName "release-artifacts/fnox-UI_${version}_x64-lite-setup.exe"
+          Copy-Item $liteSig.FullName "release-artifacts/fnox-UI_${version}_x64-lite-setup.exe.sig"
 
           # 2. Full (bundled fnox.exe sidecar)
           New-Item -ItemType Directory -Force -Path "desktop/src-tauri/binaries", "tmp-fnox-dl" | Out-Null
@@ -192,11 +245,14 @@ jobs:
           Copy-Item $fnoxExe.FullName "desktop/src-tauri/binaries/fnox-$triple.exe"
 
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $nsisDir
-          pnpm --dir desktop tauri build --target $triple --config src-tauri/tauri.bundled.conf.json --ci
+          pnpm --dir desktop tauri build --target $triple --config src-tauri/tauri.updater.conf.json --config src-tauri/tauri.bundled.conf.json --ci
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $fullExe = Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" | Select-Object -First 1
           if (-not $fullExe) { throw "Full setup.exe not found" }
+          $fullSig = Get-Item "$($fullExe.FullName).sig" -ErrorAction SilentlyContinue
+          if (-not $fullSig) { throw "Full setup.exe.sig not found" }
           Copy-Item $fullExe.FullName "release-artifacts/fnox-UI_${version}_x64-full-setup.exe"
+          Copy-Item $fullSig.FullName "release-artifacts/fnox-UI_${version}_x64-full-setup.exe.sig"
 
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "desktop/src-tauri/binaries", "tmp-fnox-dl"
 
@@ -204,7 +260,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-windows
-          path: release-artifacts/*.exe
+          path: release-artifacts/*
 
   publish-release:
     name: Publish Release
@@ -233,8 +289,6 @@ jobs:
           fi
           VERSION="${TAG#v}"
 
-          (cd release-assets && sha256sum * > SHA256SUMS.txt)
-
           CHANGES=""
           if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1; then
             if [[ "$(git cat-file -t "refs/tags/${TAG}")" == "tag" ]]; then
@@ -252,6 +306,55 @@ jobs:
           if [[ -z "$CHANGES" ]]; then
             CHANGES="- 常规维护与稳定性改进"
           fi
+
+          PUB_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          VERSION="$VERSION" TAG="$TAG" REPO="${{ github.repository }}" CHANGES="$CHANGES" PUB_DATE="$PUB_DATE" node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const { VERSION, TAG, REPO, CHANGES, PUB_DATE } = process.env;
+            const dir = "release-assets";
+            const baseUrl = `https://github.com/${REPO}/releases/download/${TAG}`;
+
+            for (const variant of ["lite", "full"]) {
+              const specs = {
+                "darwin-aarch64": `fnox-UI_${VERSION}_aarch64-${variant}.app.tar.gz`,
+                "darwin-x86_64": `fnox-UI_${VERSION}_x64-${variant}.app.tar.gz`,
+                "windows-x86_64": `fnox-UI_${VERSION}_x64-${variant}-setup.exe`,
+              };
+              const platforms = {};
+              for (const [platform, filename] of Object.entries(specs)) {
+                const binPath = path.join(dir, filename);
+                const sigPath = `${binPath}.sig`;
+                if (!fs.existsSync(binPath)) {
+                  throw new Error(`Missing updater binary: ${binPath}`);
+                }
+                if (!fs.existsSync(sigPath)) {
+                  throw new Error(`Missing updater signature: ${sigPath}`);
+                }
+                const signature = fs.readFileSync(sigPath, "utf8").trim();
+                if (!signature) {
+                  throw new Error(`Empty updater signature: ${sigPath}`);
+                }
+                platforms[platform] = {
+                  signature,
+                  url: `${baseUrl}/${filename}`,
+                };
+              }
+              const manifest = {
+                version: VERSION,
+                notes: CHANGES,
+                pub_date: PUB_DATE,
+                platforms,
+              };
+              fs.writeFileSync(
+                path.join(dir, `latest-${variant}.json`),
+                JSON.stringify(manifest, null, 2) + "\n"
+              );
+            }
+          '
+
+          rm -f release-assets/*.sig
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
 
           cat <<EOF > release-notes.md
           #### 更新内容

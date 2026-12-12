@@ -1,6 +1,6 @@
 {
   "bundle": {
-    "targets": ["dmg"],
+    "targets": ["app", "dmg"],
     "resources": {
       "resources/zh-Hans.lproj": "zh-Hans.lproj"
     },

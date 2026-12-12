@@ -39,5 +39,16 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDU5NUQ4ODBBMkU2MkNFNDYKUldSR3ptSXVDb2hkV1ZSN1JadWxDRnZRYWd6c3NpNjhTLzdKaENKelEzVklrR2loNWwxcjg0NjcK",
+      "endpoints": [
+        "https://github.com/yimindev/safe-secret-exec/releases/latest/download/latest-lite.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }
