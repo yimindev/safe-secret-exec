@@ -26,11 +26,13 @@
 将 [`skill/safe-secret-exec/`](skill/safe-secret-exec/) 复制到你所用客户端的 Skills 目录。配置完成后，日常交互效果如下：
 
 ```text
-你：帮我用测试库跑一下数据迁移脚本
+你：帮我查一下 dati 库里最近 5 条订单记录
+
 Agent：
-  1. fnox list --sources             # 只查键名与非敏感属性，不解密
-  2. fnox exec --only DB_HOST,DB_PASSWORD --redact --if-missing error -- sh -c '...' 2>&1 | cat
-  3. 拿到脱敏后的执行结果，全过程无需明文粘贴密码
+  1. fnox list --sources
+     -> 读到 DB_PWD 及属性（user: dati、url: ...），不解密密码
+  2. fnox exec --only DB_PWD --redact -- sh -c 'MYSQL_PWD="$DB_PWD" mysql -u dati ...'
+     -> 仅在子进程注入密码并返回结果，若输出意外包含密码自动脱敏为 [REDACTED]
 ```
 
 ## 项目结构与技术栈
