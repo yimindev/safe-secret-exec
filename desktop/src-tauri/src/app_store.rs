@@ -96,6 +96,11 @@ impl AppStore {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);
+        if let Some(ref p) = sanitized.custom_fnox_path {
+            if !Path::new(p).is_file() {
+                return Err(format!("指定的 fnox 路径不存在或不是可执行文件：{p}"));
+            }
+        }
         self.prefs = sanitized;
         self.persist()?;
         Ok(self.prefs.clone())
@@ -208,4 +213,45 @@ fn atomic_write_json(target: &Path, tmp_prefix: &str, json: &str) -> Result<(), 
     fs::rename(&tmp, target)
         .map_err(|e| format!("Failed to save {}: {e}", target.display()))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_preferences_validates_custom_fnox_path() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("safe_secret_exec_store_{nanos}"));
+        let mut store = AppStore::load_or_default(&dir).unwrap();
+
+        let missing = dir.join("does_not_exist_fnox");
+        let err = store.update_preferences(AppPreferences {
+            projects: Vec::new(),
+            custom_fnox_path: Some(missing.to_string_lossy().to_string()),
+        });
+        assert!(err.is_err());
+
+        // Empty string / whitespace normalizes to None and succeeds
+        let ok_empty = store
+            .update_preferences(AppPreferences {
+                projects: Vec::new(),
+                custom_fnox_path: Some("   ".into()),
+            })
+            .unwrap();
+        assert_eq!(ok_empty.custom_fnox_path, None);
+
+        let ok_none = store
+            .update_preferences(AppPreferences {
+                projects: Vec::new(),
+                custom_fnox_path: None,
+            })
+            .unwrap();
+        assert_eq!(ok_none.custom_fnox_path, None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

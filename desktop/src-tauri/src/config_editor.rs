@@ -181,6 +181,56 @@ fn parse_providers_table(
     }
 }
 
+pub fn is_valid_secret_name(key: &str) -> bool {
+    let bytes = key.as_bytes();
+    let Some((&first, rest)) = bytes.split_first() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && rest.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+}
+
+pub fn validate_secret_name(key: &str) -> Result<(), String> {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return Err("请输入名称。".into());
+    }
+    if !is_valid_secret_name(trimmed) {
+        return Err(format!(
+            "名称 '{trimmed}' 格式无效：仅支持英文字母、数字和下划线，且必须以字母或下划线开头。"
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_if_missing(val: &str) -> Result<(), String> {
+    let trimmed = val.trim();
+    if matches!(trimmed, "error" | "warn" | "ignore") {
+        Ok(())
+    } else {
+        Err(format!(
+            "缺失策略 '{trimmed}' 无效：仅支持 error、warn 或 ignore。"
+        ))
+    }
+}
+
+pub fn validate_http_url(val: &str) -> Result<(), String> {
+    let trimmed = val.trim();
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"));
+    let Some(after_scheme) = rest else {
+        return Err(format!("URL '{trimmed}' 无效：必须以 http:// 或 https:// 开头。"));
+    };
+    if after_scheme.is_empty()
+        || after_scheme.starts_with('/')
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(format!("URL '{trimmed}' 格式无效，请检查域名和路径。"));
+    }
+    Ok(())
+}
+
 pub fn is_valid_attribute_key(key: &str) -> bool {
     let trimmed = key.trim();
     !trimmed.is_empty()
@@ -871,6 +921,12 @@ pub fn update_secret_metadata(
     if_missing: Option<String>,
     url: Option<String>,
 ) -> Result<(), String> {
+    if let Some(im) = if_missing.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        validate_if_missing(im)?;
+    }
+    if let Some(u) = url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        validate_http_url(u)?;
+    }
     if !path.exists() {
         return Err(format!("Config file not found: {}", path.display()));
     }
@@ -1261,6 +1317,65 @@ DB_PASS = { provider = "age", value = "ciphertext_here", description = "old desc
         assert!(after_clear.contains("# Header"));
         assert!(after_clear.contains("# DB secret"));
         assert!(!after_clear.contains("description"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn secret_name_if_missing_and_url_validation() {
+        for valid in ["API_KEY", "_PRIVATE", "_", "a1_b2", "Z"] {
+            assert!(is_valid_secret_name(valid), "{valid} should be valid");
+            assert!(validate_secret_name(valid).is_ok());
+        }
+        for invalid in ["", "   ", "密码", "KEY_中文", "1ABC", "MY-KEY", "MY.KEY", "-DASH", "A B", "CAFÉ"] {
+            assert!(!is_valid_secret_name(invalid), "{invalid} should be invalid");
+            assert!(validate_secret_name(invalid).is_err());
+        }
+
+        assert!(validate_if_missing("error").is_ok());
+        assert!(validate_if_missing("warn").is_ok());
+        assert!(validate_if_missing("ignore").is_ok());
+        assert!(validate_if_missing("bogus").is_err());
+
+        assert!(validate_http_url("https://example.com/keys?a=1").is_ok());
+        assert!(validate_http_url("http://localhost:8080").is_ok());
+        assert!(validate_http_url("ftp://example.com").is_err());
+        assert!(validate_http_url("https://").is_err());
+        assert!(validate_http_url("https:///path").is_err());
+        assert!(validate_http_url("https://example.com/a b").is_err());
+    }
+
+    #[test]
+    fn update_secret_metadata_rejects_invalid_if_missing_or_url_without_touching_file() {
+        let dir = temp_dir("meta_validation");
+        let cfg = dir.join("fnox.toml");
+        let initial = "[secrets]\nAPI_KEY = { provider = \"plain\", value = \"v1\" }\n";
+        fs::write(&cfg, initial).unwrap();
+
+        assert!(update_secret_metadata(
+            &cfg,
+            "default",
+            "API_KEY",
+            None,
+            &[],
+            Some("invalid_policy".into()),
+            None,
+        )
+        .is_err());
+
+        assert!(update_secret_metadata(
+            &cfg,
+            "default",
+            "API_KEY",
+            None,
+            &[],
+            Some("error".into()),
+            Some("not-a-url".into()),
+        )
+        .is_err());
+
+        let after = fs::read_to_string(&cfg).unwrap();
+        assert_eq!(after, initial);
 
         let _ = fs::remove_dir_all(&dir);
     }

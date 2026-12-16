@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { Eye, EyeOff, FileText, Lock, Plus, Trash2 } from "lucide-react";
 import type {
   ProviderInfo,
@@ -8,10 +8,10 @@ import type {
   SetSecretRequest,
   TargetConfigFile,
 } from "../types";
+import { ATTRIBUTE_KEY_RE, formatError, validateSecretName } from "../validation";
 import { Modal } from "./Modal";
 
 const ATTRIBUTE_PRESETS = ["user", "email", "url", "ip"] as const;
-const ATTRIBUTE_KEY_RE = /^[\p{L}\p{N}_.-]{1,48}$/u;
 
 interface SecretModalProps {
   open: boolean;
@@ -21,6 +21,7 @@ interface SecretModalProps {
   providers: ProviderInfo[];
   editingSecret: SecretMetadata | null;
   overrideSecret?: SecretMetadata | null;
+  existingKeys?: string[];
   onSaveValue: (req: SetSecretRequest) => Promise<void>;
   onUpdateMeta: (
     sourcePath: string,
@@ -41,6 +42,7 @@ export function SecretModal({
   providers,
   editingSecret,
   overrideSecret = null,
+  existingKeys = [],
   onSaveValue,
   onUpdateMeta,
 }: SecretModalProps) {
@@ -76,8 +78,11 @@ export function SecretModal({
   } | null>(null);
   const attrKeyRefs = useRef<Array<HTMLInputElement | null>>([]);
   const attrValueRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const formId = useId();
+  const keyStatusId = useId();
 
   const encryptProviders = providers.filter((p) => p.providerType !== "plain");
+  const existingKeySet = useMemo(() => new Set(existingKeys), [existingKeys]);
 
   useEffect(() => {
     if (open) {
@@ -191,15 +196,24 @@ export function SecretModal({
     ((entryKind === "secret" && !value) ||
       (entryKind === "plain" && value === (editingSecret?.plainValue ?? "")));
   const valueRequired = !isEdit || kindChanged || entryKind === "plain";
+  const cleanedKey = key.trim();
+  const keyError =
+    !isEdit && !isOverride && cleanedKey.length > 0 ? validateSecretName(cleanedKey) : null;
+  const keyExistsNotice =
+    !isEdit &&
+    !isOverride &&
+    !keyError &&
+    cleanedKey.length > 0 &&
+    existingKeySet.has(cleanedKey);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setSaving(true);
     setErr(null);
     try {
-      const cleanedKey = key.trim();
-      if (!cleanedKey) {
-        throw new Error("请输入名称。");
+      const nameError = validateSecretName(cleanedKey);
+      if (nameError) {
+        throw new Error(nameError);
       }
       const cleanedAttributes = sanitizeAttributes();
 
@@ -214,8 +228,12 @@ export function SecretModal({
           editingSecret.url,
         );
       } else {
-        if (!value) {
-          throw new Error(entryKind === "plain" ? "请输入变量值。" : "请输入密钥值。");
+        if (!value.trim()) {
+          throw new Error(
+            entryKind === "plain"
+              ? "请输入有效的变量值（不能仅为空白字符）。"
+              : "请输入有效的密钥值（不能仅为空白字符）。",
+          );
         }
         await onSaveValue({
           scope,
@@ -236,7 +254,7 @@ export function SecretModal({
       setValue("");
       onClose();
     } catch (error) {
-      setErr(String(error));
+      setErr(formatError(error));
     } finally {
       setSaving(false);
     }
@@ -252,9 +270,46 @@ export function SecretModal({
     (preset) => !attributes.some((attr) => attr.key.trim().toLowerCase() === preset),
   );
 
+  const keyDescribedBy =
+    !isEdit && !isOverride && (keyError || keyExistsNotice) ? keyStatusId : undefined;
+
+  const modalFooter = (
+    <div className="flex justify-end gap-2">
+      <button
+        type="button"
+        onClick={onClose}
+        className="rounded-lg border border-slate-200 px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+      >
+        取消
+      </button>
+      <button
+        type="submit"
+        form={formId}
+        disabled={saving || Boolean(keyError)}
+        className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+      >
+        {saving
+          ? "保存中..."
+          : isOverride
+            ? "保存项目覆盖"
+            : isEdit
+              ? "保存修改"
+              : entryKind === "plain"
+                ? "保存明文"
+                : "保存密钥"}
+      </button>
+    </div>
+  );
+
   return (
-    <Modal open={open} title={modalTitle} onClose={onClose} maxWidthClass="max-w-xl">
-      <form onSubmit={handleSubmit} className="space-y-4">
+    <Modal
+      open={open}
+      title={modalTitle}
+      onClose={onClose}
+      footer={modalFooter}
+      maxWidthClass="max-w-xl"
+    >
+      <form id={formId} onSubmit={handleSubmit} noValidate className="space-y-3">
         {isOverride && (
           <div className="rounded-lg border border-sky-200 bg-sky-50/80 px-3 py-2 text-[11px] leading-relaxed text-sky-800">
             仅覆盖当前项目，不影响全局。
@@ -266,7 +321,7 @@ export function SecretModal({
             type="button"
             aria-pressed={entryKind === "secret"}
             onClick={() => setEntryKind("secret")}
-            className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-left transition-colors ${
+            className={`flex items-start gap-2 rounded-lg border px-3 py-1.5 text-left transition-colors ${
               entryKind === "secret"
                 ? "border-emerald-500 bg-emerald-50/70 text-emerald-900"
                 : "border-slate-200 bg-white text-slate-600 hover:border-slate-300"
@@ -288,7 +343,7 @@ export function SecretModal({
             type="button"
             aria-pressed={entryKind === "plain"}
             onClick={() => setEntryKind("plain")}
-            className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-left transition-colors ${
+            className={`flex items-start gap-2 rounded-lg border px-3 py-1.5 text-left transition-colors ${
               entryKind === "plain"
                 ? "border-sky-500 bg-sky-50/70 text-sky-900"
                 : "border-slate-200 bg-white text-slate-600 hover:border-slate-300"
@@ -317,25 +372,40 @@ export function SecretModal({
             required
             disabled={isEdit || isOverride}
             autoFocus={!isEdit && !isOverride}
+            aria-invalid={Boolean(keyError)}
+            aria-describedby={keyDescribedBy}
             value={key}
-            onChange={(e) => setKey(e.target.value)}
-            placeholder={
-              entryKind === "plain"
-                ? "DB_HOST / DB_USER"
-                : "OPENAI_API_KEY"
-            }
+            onChange={(e) => {
+              setKey(e.target.value);
+              if (err) setErr(null);
+            }}
+            placeholder="输入名称（仅英文、数字、下划线，非数字开头）"
             autoCorrect="off"
             autoCapitalize="none"
             spellCheck={false}
-            className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 disabled:bg-slate-100 disabled:text-slate-500 focus-visible:outline-2 focus-visible:outline-emerald-600"
+            className={`mt-1 w-full rounded-lg border bg-white px-3 py-1.5 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 disabled:bg-slate-100 disabled:text-slate-500 ${
+              keyError
+                ? "border-rose-400 focus-visible:outline-2 focus-visible:outline-rose-600"
+                : "border-slate-300 focus-visible:outline-2 focus-visible:outline-emerald-600"
+            }`}
           />
+          {!isEdit && !isOverride && keyError && (
+            <p id={keyStatusId} role="alert" className="mt-1 text-[11px] text-rose-600">
+              {keyError}
+            </p>
+          )}
+          {!isEdit && !isOverride && !keyError && keyExistsNotice && (
+            <p id={keyStatusId} className="mt-1 text-[11px] text-amber-600">
+              当前范围已存在同名条目，保存将覆盖原有值
+            </p>
+          )}
         </div>
 
         <div>
           <label htmlFor="secret-value" className="block text-xs font-medium text-slate-700">
             值 {valueRequired && <span className="text-rose-500">*</span>}
           </label>
-          <div className="relative mt-1.5">
+          <div className="relative mt-1">
             <input
               id="secret-value"
               type={entryKind === "plain" || showVal ? "text" : "password"}
@@ -359,7 +429,7 @@ export function SecretModal({
                         : "留空保持原值"
                       : "输入值"
               }
-              className={`w-full rounded-lg border border-slate-300 bg-white py-2 pl-3 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-emerald-600 ${
+              className={`w-full rounded-lg border border-slate-300 bg-white py-1.5 pl-3 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-emerald-600 ${
                 entryKind === "plain" ? "pr-3" : "pr-9"
               }`}
             />
@@ -391,11 +461,11 @@ export function SecretModal({
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder="可选，简短说明用途"
-            className="mt-1.5 w-full resize-y rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs leading-relaxed text-slate-900 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-emerald-600"
+            className="mt-1 w-full resize-y rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs leading-relaxed text-slate-900 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-emerald-600"
           />
         </div>
 
-        <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+        <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
           <div className="flex items-center justify-between gap-2">
             <div>
               <div className="text-xs font-medium text-slate-700">关联属性</div>
@@ -477,7 +547,7 @@ export function SecretModal({
           )}
         </div>
 
-        <details className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+        <details className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
           <summary className="cursor-pointer select-none font-medium text-slate-600 hover:text-slate-900">
             高级选项
           </summary>
@@ -489,7 +559,7 @@ export function SecretModal({
               </label>
               <select
                 id="secret-target"
-                disabled={scope.kind === "global" || isMetadataOnly}
+                disabled={scope.kind === "global" || isEdit}
                 value={targetFile}
                 onChange={(e) => setTargetFile(e.target.value as TargetConfigFile)}
                 className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-[11px] text-slate-800 disabled:bg-slate-100 disabled:opacity-70"
@@ -559,31 +629,6 @@ export function SecretModal({
             {err}
           </div>
         )}
-
-        <div className="flex justify-end gap-2 pt-1">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg border border-slate-200 px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-          >
-            取消
-          </button>
-          <button
-            type="submit"
-            disabled={saving}
-            className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
-          >
-            {saving
-              ? "保存中..."
-              : isOverride
-                ? "保存项目覆盖"
-                : isEdit
-                  ? "保存修改"
-                  : entryKind === "plain"
-                    ? "保存明文"
-                    : "保存密钥"}
-          </button>
-        </div>
       </form>
     </Modal>
   );

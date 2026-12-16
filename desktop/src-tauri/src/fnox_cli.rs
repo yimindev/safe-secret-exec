@@ -242,11 +242,10 @@ impl FnoxRunner {
             (_, TargetConfigFile::Global) | (ScopeTarget::Global, _) => {
                 Ok(self.global_config_file())
             }
-            (ScopeTarget::Project { path }, TargetConfigFile::ProjectMain) => {
-                Ok(PathBuf::from(path).join("fnox.toml"))
-            }
-            (ScopeTarget::Project { path }, TargetConfigFile::ProjectLocal) => {
-                Ok(PathBuf::from(path).join("fnox.local.toml"))
+            (ScopeTarget::Project { path }, TargetConfigFile::ProjectMain | TargetConfigFile::ProjectLocal) => {
+                let proj_dir = Path::new(path);
+                let filename = resolve_project_config_filename(proj_dir, target);
+                Ok(proj_dir.join(filename))
             }
         }
     }
@@ -749,10 +748,39 @@ if (-not $exists) {
     }
 
     pub fn set_secret(&self, custom_bin: Option<&str>, req: &SetSecretRequest) -> Result<(), String> {
+        self.set_secret_inner(custom_bin, req, false)
+    }
+
+    fn set_secret_inner(
+        &self,
+        custom_bin: Option<&str>,
+        req: &SetSecretRequest,
+        allow_empty_value: bool,
+    ) -> Result<(), String> {
         let key = req.key.trim();
-        if key.is_empty() || key.contains(char::is_whitespace) {
-            return Err("Secret key must be a non-empty identifier without spaces.".into());
+        config_editor::validate_secret_name(key)?;
+        if !allow_empty_value && req.value.trim().is_empty() {
+            return Err("请输入有效的值（不能仅为空白字符）。".into());
         }
+        let if_missing = req
+            .if_missing
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(im) = if_missing {
+            config_editor::validate_if_missing(im)?;
+        }
+        let url = req
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(u) = url {
+            config_editor::validate_http_url(u)?;
+        }
+        let composed_description =
+            config_editor::compose_description(req.description.as_deref(), &req.attributes)?;
+
         let cwd = self.resolve_scope_cwd(&req.scope)?;
         let target_path = self.resolve_target_file(&req.scope, req.target_file)?;
         config_editor::ensure_config_file_exists(&target_path)?;
@@ -770,36 +798,28 @@ if (-not $exists) {
                 .map(|p| p.name.clone())
         };
 
-        let composed_description =
-            config_editor::compose_description(req.description.as_deref(), &req.attributes)?;
-
         let (mut args, is_global) = build_write_target_args(&req.scope, req.target_file, &req.profile);
         args.push("set".into());
         if is_global {
             args.push("-g".into());
         }
-        args.push(key.into());
-
         if let Some(p) = chosen_provider.as_deref() {
-            args.push("--provider".into());
-            args.push(p.into());
+            args.push(format!("--provider={p}"));
         }
         if let Some(d) = composed_description.as_deref() {
-            args.push("--description".into());
-            args.push(d.into());
+            args.push(format!("--description={d}"));
         }
-        if let Some(im) = req.if_missing.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            args.push("--if-missing".into());
-            args.push(im.into());
+        if let Some(im) = if_missing {
+            args.push(format!("--if-missing={im}"));
         }
-        if let Some(u) = req.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            args.push("--url".into());
-            args.push(u.into());
+        if let Some(u) = url {
+            args.push(format!("--url={u}"));
         }
         if let Some(def) = req.default_value.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            args.push("--default".into());
-            args.push(def.into());
+            args.push(format!("--default={def}"));
         }
+        args.push("--".into());
+        args.push(key.into());
 
         // CRITICAL SECURITY RULE: Pass value via stdin pipe ONLY, never in argv!
         let payload = Zeroizing::new(req.value.clone());
@@ -828,6 +848,7 @@ if (-not $exists) {
         if is_global {
             args.push("-g".into());
         }
+        args.push("--".into());
         args.push(key.into());
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let out = self.exec_fnox(custom_bin, Some(&cwd), &arg_refs, None, false)?;
@@ -847,9 +868,8 @@ if (-not $exists) {
         key: &str,
     ) -> Result<String, String> {
         let cwd = self.resolve_scope_cwd(scope)?;
-        let mut args = build_profile_args(scope, profile, &["get", key]);
-        args.insert(0, "--if-missing".into());
-        args.insert(1, "error".into());
+        let mut args = build_profile_args(scope, profile, &["get", "--", key]);
+        args.insert(0, "--if-missing=error".into());
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let out = self.exec_fnox(custom_bin, Some(&cwd), &arg_refs, None, true)?;
         if out.status_code != 0 {
@@ -915,6 +935,14 @@ if (-not $exists) {
         custom_bin: Option<&str>,
         req: &ImportDotenvRequest,
     ) -> Result<ImportResult, String> {
+        let invalid_keys = collect_invalid_dotenv_keys(&req.dotenv_content);
+        if !invalid_keys.is_empty() {
+            return Err(format!(
+                "以下名称不符合环境变量规范（仅支持英文字母、数字、下划线，且不能以数字开头），请修改后再导入：{}",
+                invalid_keys.join("、")
+            ));
+        }
+
         let entries = parse_dotenv_entries(&req.dotenv_content);
         if entries.is_empty() {
             return Err("未在内容中识别到有效的 KEY=VALUE 条目。".into());
@@ -965,8 +993,7 @@ if (-not $exists) {
                     args.push("-g".into());
                 }
                 args.push("env".into());
-                args.push("--provider".into());
-                args.push(provider_name);
+                args.push(format!("--provider={provider_name}"));
                 args.push("--force".into());
 
                 let payload = Zeroizing::new(secret_dotenv);
@@ -977,9 +1004,19 @@ if (-not $exists) {
                 }
             } else {
                 // Non-encryption backends (e.g. OS keychain) do not support `fnox import`.
-                // Pipe each value cleanly via stdin through `fnox set` so user experience stays uniform.
-                for (k, v) in secret_entries {
-                    self.set_secret(
+                // Deduplicate keeping the last occurrence per key to avoid redundant backend writes,
+                // and pipe each value cleanly via stdin through `fnox set`.
+                let mut seen_keys = BTreeSet::new();
+                let mut deduped = Vec::with_capacity(secret_entries.len());
+                for (k, v) in secret_entries.into_iter().rev() {
+                    if seen_keys.insert(k.clone()) {
+                        deduped.push((k, v));
+                    }
+                }
+                deduped.reverse();
+
+                for (k, v) in deduped {
+                    self.set_secret_inner(
                         custom_bin,
                         &SetSecretRequest {
                             scope: req.scope.clone(),
@@ -995,6 +1032,7 @@ if (-not $exists) {
                             default_value: None,
                             as_plain: false,
                         },
+                        true,
                     )?;
                 }
             }
@@ -1015,8 +1053,7 @@ if (-not $exists) {
                 args.push("-g".into());
             }
             args.push("env".into());
-            args.push("--provider".into());
-            args.push(plain_provider);
+            args.push(format!("--provider={plain_provider}"));
             args.push("--force".into());
 
             let payload = Zeroizing::new(plain_dotenv);
@@ -1071,7 +1108,7 @@ if (-not $exists) {
         name: &str,
     ) -> Result<ProviderTestResult, String> {
         let cwd = self.resolve_scope_cwd(scope)?;
-        let args = build_profile_args(scope, profile, &["provider", "test", name]);
+        let args = build_profile_args(scope, profile, &["provider", "test", "--", name]);
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let out = self.exec_fnox(custom_bin, Some(&cwd), &arg_refs, None, true)?;
         let msg = format!("{}\n{}", out.stdout.trim(), out.stderr.trim())
@@ -1165,20 +1202,16 @@ if (-not $exists) {
         };
 
         let mut args: Vec<String> = vec!["audit".into(), "--json".into()];
-        args.push("--limit".into());
-        args.push(fetch_limit.to_string());
+        args.push(format!("--limit={fetch_limit}"));
 
         if let Some(s) = req.secret.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            args.push("--secret".into());
-            args.push(s.into());
+            args.push(format!("--secret={s}"));
         }
         if let Some(c) = cli_command {
-            args.push("--command".into());
-            args.push(c.into());
+            args.push(format!("--command={c}"));
         }
         if let Some(p) = req.provider.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            args.push("--provider".into());
-            args.push(p.into());
+            args.push(format!("--provider={p}"));
         }
 
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -1522,17 +1555,52 @@ fn missing_fnox_message() -> String {
     }
 }
 
-fn parse_dotenv_entries(content: &str) -> Vec<(String, Zeroizing<String>)> {
-    let mut out = Vec::new();
-    for raw_line in content.lines() {
+fn strip_bom(content: &str) -> &str {
+    content.strip_prefix('\u{feff}').unwrap_or(content)
+}
+
+fn strip_export_prefix(line: &str) -> &str {
+    if let Some(rest) = line.strip_prefix("export") {
+        if rest.starts_with([' ', '\t']) {
+            return rest.trim_start_matches([' ', '\t']);
+        }
+    }
+    line
+}
+
+fn collect_invalid_dotenv_keys(content: &str) -> Vec<String> {
+    let mut invalid = Vec::new();
+    let mut seen = BTreeSet::new();
+    for raw_line in strip_bom(content).lines() {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let line = line.strip_prefix("export ").map(str::trim).unwrap_or(line);
+        let cleaned = strip_export_prefix(line);
+        if let Some((k, _)) = cleaned.split_once('=') {
+            let key = k.trim();
+            if !key.is_empty()
+                && !config_editor::is_valid_secret_name(key)
+                && seen.insert(key.to_string())
+            {
+                invalid.push(key.to_string());
+            }
+        }
+    }
+    invalid
+}
+
+fn parse_dotenv_entries(content: &str) -> Vec<(String, Zeroizing<String>)> {
+    let mut out = Vec::new();
+    for raw_line in strip_bom(content).lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = strip_export_prefix(line);
         if let Some((k, v)) = line.split_once('=') {
             let key = k.trim();
-            if key.is_empty() || key.contains(char::is_whitespace) {
+            if !config_editor::is_valid_secret_name(key) {
                 continue;
             }
             let mut val = v.trim();
@@ -1561,15 +1629,15 @@ fn partition_dotenv_lines(
     let mut secret_entries = Vec::new();
     let mut plain_entries = Vec::new();
 
-    for raw_line in content.lines() {
+    for raw_line in strip_bom(content).lines() {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let cleaned = line.strip_prefix("export ").map(str::trim).unwrap_or(line);
+        let cleaned = strip_export_prefix(line);
         if let Some((k, v)) = cleaned.split_once('=') {
             let key = k.trim();
-            if key.is_empty() || key.contains(char::is_whitespace) {
+            if !config_editor::is_valid_secret_name(key) {
                 continue;
             }
             let mut val = v.trim();
@@ -1877,16 +1945,36 @@ fn build_secrets_metadata(
     Ok(results)
 }
 
+fn resolve_project_config_filename(proj_dir: &Path, target: TargetConfigFile) -> &'static str {
+    match target {
+        TargetConfigFile::Global => "config.toml",
+        TargetConfigFile::ProjectMain => {
+            if !proj_dir.join("fnox.toml").exists() && proj_dir.join(".fnox.toml").exists() {
+                ".fnox.toml"
+            } else {
+                "fnox.toml"
+            }
+        }
+        TargetConfigFile::ProjectLocal => {
+            if !proj_dir.join("fnox.local.toml").exists()
+                && proj_dir.join(".fnox.local.toml").exists()
+            {
+                ".fnox.local.toml"
+            } else {
+                "fnox.local.toml"
+            }
+        }
+    }
+}
+
 fn build_profile_args(scope: &ScopeTarget, profile: &str, tail: &[&str]) -> Vec<String> {
     let mut args = Vec::new();
     if matches!(scope, ScopeTarget::Global) {
-        args.push("-c".into());
-        args.push("config.toml".into());
+        args.push("--config=config.toml".into());
     }
     let prof = profile.trim();
     if !prof.is_empty() && prof != "default" {
-        args.push("-P".into());
-        args.push(prof.into());
+        args.push(format!("--profile={prof}"));
     }
     for t in tail {
         args.push((*t).into());
@@ -1905,21 +1993,15 @@ fn build_write_target_args(
         (ScopeTarget::Global, _) | (_, TargetConfigFile::Global) => {
             is_global = true;
         }
-        (ScopeTarget::Project { .. }, TargetConfigFile::ProjectMain) => {
-            args.push("-c".into());
-            args.push(format!(".{}fnox.toml", std::path::MAIN_SEPARATOR));
-        }
-        (ScopeTarget::Project { .. }, TargetConfigFile::ProjectLocal) => {
-            args.push("-c".into());
-            args.push(format!(".{}fnox.local.toml", std::path::MAIN_SEPARATOR));
+        (ScopeTarget::Project { path }, TargetConfigFile::ProjectMain | TargetConfigFile::ProjectLocal) => {
+            let filename = resolve_project_config_filename(Path::new(path), target_file);
+            args.push(format!("--config=.{}{}", std::path::MAIN_SEPARATOR, filename));
         }
     }
     let prof = profile.trim();
     if !prof.is_empty() && prof != "default" {
-        args.push("-P".into());
-        args.push(prof.into());
-        args.push("--write-profile".into());
-        args.push(prof.into());
+        args.push(format!("--profile={prof}"));
+        args.push(format!("--write-profile={prof}"));
     }
     (args, is_global)
 }
@@ -2902,6 +2984,198 @@ mod tests {
         assert_eq!(enriched[2].scope_label, "全局");
         assert_eq!(enriched[3].scope_label, "alpha-service");
         assert_eq!(enriched[4].scope_label, "—");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn isolated_validation_leading_dash_flags_dotenv_bom_and_dot_config() {
+        let (root, runner) = isolated_runner("validation_and_edge_cases");
+        if !runner.system_status(None).fnox_found {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+
+        config_editor::quick_setup_global(&runner.global_config_dir(), "age", false).unwrap();
+        let proj_path = root.join("proj");
+        let proj_str = proj_path.to_string_lossy().to_string();
+        let proj_scope = ScopeTarget::Project {
+            path: proj_str.clone(),
+        };
+
+        // 1. Invalid names & whitespace-only values must fail BEFORE creating fnox.toml
+        for bad_name in ["密码", "1ABC", "MY-KEY", "MY.KEY", "-DASH"] {
+            let res = runner.set_secret(
+                None,
+                &SetSecretRequest {
+                    scope: proj_scope.clone(),
+                    target_file: TargetConfigFile::ProjectMain,
+                    profile: "default".into(),
+                    key: bad_name.into(),
+                    value: "val123".into(),
+                    provider: None,
+                    description: None,
+                    attributes: Vec::new(),
+                    if_missing: Some("error".into()),
+                    url: None,
+                    default_value: None,
+                    as_plain: false,
+                },
+            );
+            assert!(res.is_err(), "{bad_name} should be rejected");
+            assert!(
+                !proj_path.join("fnox.toml").exists(),
+                "failed validation for {bad_name} must not create fnox.toml"
+            );
+        }
+
+        let ws_res = runner.set_secret(
+            None,
+            &SetSecretRequest {
+                scope: proj_scope.clone(),
+                target_file: TargetConfigFile::ProjectMain,
+                profile: "default".into(),
+                key: "VALID_KEY".into(),
+                value: "   \t\n ".into(),
+                provider: None,
+                description: None,
+                attributes: Vec::new(),
+                if_missing: Some("error".into()),
+                url: None,
+                default_value: None,
+                as_plain: false,
+            },
+        );
+        assert!(ws_res.is_err());
+        assert!(!proj_path.join("fnox.toml").exists());
+
+        // 2. Leading-dash description / default_value / audit secret filter work safely
+        runner
+            .set_secret(
+                None,
+                &SetSecretRequest {
+                    scope: proj_scope.clone(),
+                    target_file: TargetConfigFile::ProjectMain,
+                    profile: "default".into(),
+                    key: "DASH_META_KEY".into(),
+                    value: "secret_v1".into(),
+                    provider: None,
+                    description: Some("-leading note".into()),
+                    attributes: Vec::new(),
+                    if_missing: Some("error".into()),
+                    url: None,
+                    default_value: Some("-fallback".into()),
+                    as_plain: false,
+                },
+            )
+            .unwrap();
+
+        let revealed = runner
+            .reveal_secret_single(None, &proj_scope, "default", "DASH_META_KEY")
+            .unwrap();
+        assert_eq!(revealed, "secret_v1");
+
+        let audit_res = runner.query_audit_logs(
+            None,
+            &AuditQueryRequest {
+                scope: proj_scope.clone(),
+                secret: Some("-filter".into()),
+                command: None,
+                provider: None,
+                limit: Some(10),
+            },
+        );
+        assert!(audit_res.is_ok());
+
+        // 3. Dotenv rejects invalid keys cleanly and handles UTF-8 BOM + export\tKEY=VAL
+        let bad_imp = runner.import_dotenv(
+            None,
+            &ImportDotenvRequest {
+                scope: proj_scope.clone(),
+                target_file: TargetConfigFile::ProjectLocal,
+                profile: "default".into(),
+                provider: None,
+                dotenv_content: "GOOD_KEY=1\n密码=2\nMY-KEY=3\n".into(),
+                plain_keys: vec![],
+            },
+        );
+        assert!(bad_imp.is_err());
+        assert!(!proj_path.join("fnox.local.toml").exists());
+
+        let good_imp = runner
+            .import_dotenv(
+                None,
+                &ImportDotenvRequest {
+                    scope: proj_scope.clone(),
+                    target_file: TargetConfigFile::ProjectLocal,
+                    profile: "default".into(),
+                    provider: None,
+                    dotenv_content: "\u{feff}BOM_KEY=bom_val\nexport\tTAB_KEY=tab_val\n".into(),
+                    plain_keys: vec!["TAB_KEY".into()],
+                },
+            )
+            .unwrap();
+        assert_eq!(good_imp.imported_count, 2);
+        assert_eq!(
+            runner
+                .reveal_secret_single(None, &proj_scope, "default", "BOM_KEY")
+                .unwrap(),
+            "bom_val"
+        );
+        assert_eq!(
+            runner
+                .reveal_secret_single(None, &proj_scope, "default", "TAB_KEY")
+                .unwrap(),
+            "tab_val"
+        );
+
+        // 4. Dot-prefixed .fnox.toml works for set_secret & remove_secret
+        let dot_proj = root.join("dot_proj");
+        fs::create_dir_all(&dot_proj).unwrap();
+        fs::write(dot_proj.join(".fnox.toml"), "[secrets]\n").unwrap();
+        let dot_scope = ScopeTarget::Project {
+            path: dot_proj.to_string_lossy().to_string(),
+        };
+
+        runner
+            .set_secret(
+                None,
+                &SetSecretRequest {
+                    scope: dot_scope.clone(),
+                    target_file: TargetConfigFile::ProjectMain,
+                    profile: "default".into(),
+                    key: "DOT_CONFIG_KEY".into(),
+                    value: "dot_val".into(),
+                    provider: None,
+                    description: None,
+                    attributes: Vec::new(),
+                    if_missing: Some("error".into()),
+                    url: None,
+                    default_value: None,
+                    as_plain: false,
+                },
+            )
+            .unwrap();
+        assert!(!dot_proj.join("fnox.toml").exists());
+        assert_eq!(
+            runner
+                .reveal_secret_single(None, &dot_scope, "default", "DOT_CONFIG_KEY")
+                .unwrap(),
+            "dot_val"
+        );
+        runner
+            .remove_secret(
+                None,
+                &dot_scope,
+                TargetConfigFile::ProjectMain,
+                "default",
+                "DOT_CONFIG_KEY",
+            )
+            .unwrap();
+        let list_after_rm = runner
+            .list_secrets_metadata(None, &dot_scope, "default")
+            .unwrap();
+        assert!(list_after_rm.is_empty());
 
         let _ = fs::remove_dir_all(&root);
     }

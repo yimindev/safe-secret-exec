@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
 import { FileUp } from "lucide-react";
 import type {
   DotenvPreviewItem,
@@ -7,6 +7,7 @@ import type {
   ScopeTarget,
   TargetConfigFile,
 } from "../types";
+import { SECRET_NAME_RE, formatError, stripBom } from "../validation";
 import { Modal } from "./Modal";
 
 interface ImportEnvModalProps {
@@ -22,19 +23,26 @@ interface ImportEnvModalProps {
 function parseDotenvPreview(
   content: string,
   existingKeySet: ReadonlySet<string>,
-): DotenvPreviewItem[] {
+): { items: DotenvPreviewItem[]; invalidKeys: string[] } {
   const items: DotenvPreviewItem[] = [];
+  const invalidKeys: string[] = [];
   const seen = new Set<string>();
-  for (const rawLine of content.split(/\r?\n/)) {
+  const seenInvalid = new Set<string>();
+  for (const rawLine of stripBom(content).split(/\r?\n/)) {
     let line = rawLine.trim();
     if (!line || line.startsWith("#")) continue;
-    if (line.startsWith("export ")) {
-      line = line.slice("export ".length).trim();
-    }
+    line = line.replace(/^export[ \t]+/, "");
     const eqIdx = line.indexOf("=");
     if (eqIdx === -1) continue;
     const key = line.slice(0, eqIdx).trim();
-    if (!key || /\s/.test(key)) continue;
+    if (!key) continue;
+    if (!SECRET_NAME_RE.test(key)) {
+      if (!seenInvalid.has(key)) {
+        seenInvalid.add(key);
+        invalidKeys.push(key);
+      }
+      continue;
+    }
     if (!seen.has(key)) {
       seen.add(key);
       items.push({
@@ -43,7 +51,7 @@ function parseDotenvPreview(
       });
     }
   }
-  return items;
+  return { items, invalidKeys };
 }
 
 export function ImportEnvModal({
@@ -66,9 +74,13 @@ export function ImportEnvModal({
   const [err, setErr] = useState<string | null>(null);
 
   const encryptProviders = providers.filter((p) => p.providerType !== "plain");
+  const formId = useId();
   const existingKeySet = useMemo(() => new Set(existingKeys), [existingKeys]);
-  const preview = useMemo(
-    () => (dotenvContent.trim() ? parseDotenvPreview(dotenvContent, existingKeySet) : []),
+  const { items: preview, invalidKeys } = useMemo(
+    () =>
+      dotenvContent.trim()
+        ? parseDotenvPreview(dotenvContent, existingKeySet)
+        : { items: [], invalidKeys: [] },
     [dotenvContent, existingKeySet],
   );
 
@@ -137,17 +149,42 @@ export function ImportEnvModal({
       setPlainKeySet(new Set());
       onClose();
     } catch (error) {
-      setErr(String(error));
+      setErr(formatError(error));
     } finally {
       setImporting(false);
     }
   };
 
   const submitLabel = importing ? "导入中..." : `导入 ${preview.length} 项`;
+  const modalFooter = (
+    <div className="flex justify-end gap-2">
+      <button
+        type="button"
+        onClick={onClose}
+        className="rounded-lg border border-slate-200 px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+      >
+        取消
+      </button>
+      <button
+        type="submit"
+        form={formId}
+        disabled={importing || preview.length === 0 || invalidKeys.length > 0}
+        className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+      >
+        {submitLabel}
+      </button>
+    </div>
+  );
 
   return (
-    <Modal open={open} title="导入 .env" onClose={onClose} maxWidthClass="max-w-xl">
-      <form onSubmit={handleSubmit} className="space-y-4">
+    <Modal
+      open={open}
+      title="导入 .env"
+      onClose={onClose}
+      footer={modalFooter}
+      maxWidthClass="max-w-xl"
+    >
+      <form id={formId} onSubmit={handleSubmit} className="space-y-4">
         <div>
           <div className="mb-1.5 flex items-center justify-between">
             <label htmlFor="dotenv-textarea" className="text-xs font-medium text-slate-700">
@@ -160,7 +197,9 @@ export function ImportEnvModal({
                 type="file"
                 className="sr-only"
                 onChange={async (e) => {
-                  const file = e.target.files?.[0];
+                  const inputEl = e.currentTarget;
+                  const file = inputEl.files?.[0];
+                  inputEl.value = "";
                   if (!file) return;
                   const text = await file.text();
                   handleContentChange(text);
@@ -202,6 +241,19 @@ export function ImportEnvModal({
             </p>
           )}
         </div>
+
+        {invalidKeys.length > 0 && (
+          <div
+            role="alert"
+            className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700"
+          >
+            <div className="font-medium">以下变量名不符合 fnox 规范，请修改后再导入：</div>
+            <div className="mt-1 break-all font-mono text-[11px]">{invalidKeys.join("、")}</div>
+            <div className="mt-1 text-[11px] opacity-90">
+              仅支持英文字母、数字和下划线，且必须以字母或下划线开头
+            </div>
+          </div>
+        )}
 
         {preview.length > 0 && (
           <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
@@ -349,23 +401,6 @@ export function ImportEnvModal({
             {err}
           </div>
         )}
-
-        <div className="flex justify-end gap-2 pt-1">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg border border-slate-200 px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-          >
-            取消
-          </button>
-          <button
-            type="submit"
-            disabled={importing || preview.length === 0}
-            className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
-          >
-            {submitLabel}
-          </button>
-        </div>
       </form>
     </Modal>
   );

@@ -10,6 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { api } from "../api";
+import { formatError } from "../validation";
 import type { AppUpdaterState } from "../hooks/useAppUpdater";
 import type {
   AppPreferences,
@@ -102,7 +103,7 @@ export function SettingsModal({
     try {
       await task();
     } catch (error) {
-      setErr(String(error));
+      setErr(formatError(error));
     } finally {
       setBusyAction(null);
     }
@@ -122,7 +123,7 @@ export function SettingsModal({
       const report = await api.runCheck(scope, profile);
       setCheckReport(report);
     } catch (error) {
-      setErr(String(error));
+      setErr(formatError(error));
     } finally {
       setChecking(false);
     }

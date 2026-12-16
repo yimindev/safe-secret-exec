@@ -1056,6 +1056,7 @@ export function SecretsView({
         providers={providers}
         editingSecret={editingSecret}
         overrideSecret={overrideSecret}
+        existingKeys={existingKeys}
         onSaveValue={async (req: SetSecretRequest) => {
           await api.setSecret(req);
           await onRefresh();
