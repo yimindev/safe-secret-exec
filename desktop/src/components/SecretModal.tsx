@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "rea
 import { Eye, EyeOff, FileText, Lock, Plus, Trash2 } from "lucide-react";
 import type {
   ProviderInfo,
+  RenameSecretRequest,
   ScopeTarget,
   SecretAttribute,
   SecretMetadata,
@@ -22,6 +23,8 @@ interface SecretModalProps {
   editingSecret: SecretMetadata | null;
   overrideSecret?: SecretMetadata | null;
   existingKeys?: string[];
+  sameFileKeys?: string[];
+  onRename: (req: RenameSecretRequest) => Promise<void>;
   onSaveValue: (req: SetSecretRequest) => Promise<void>;
   onUpdateMeta: (
     sourcePath: string,
@@ -32,6 +35,14 @@ interface SecretModalProps {
     ifMissing: string | null,
     url: string | null,
   ) => Promise<void>;
+  onAfterSave: () => Promise<void>;
+}
+
+function attributesEqual(a: SecretAttribute[], b: SecretAttribute[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((item, idx) => item.key === b[idx]?.key && item.value === b[idx]?.value)
+  );
 }
 
 export function SecretModal({
@@ -43,8 +54,11 @@ export function SecretModal({
   editingSecret,
   overrideSecret = null,
   existingKeys = [],
+  sameFileKeys = [],
+  onRename,
   onSaveValue,
   onUpdateMeta,
+  onAfterSave,
 }: SecretModalProps) {
   const isOverride = Boolean(overrideSecret);
   const isEdit = Boolean(editingSecret) && !isOverride;
@@ -60,6 +74,8 @@ export function SecretModal({
 
   const [entryKind, setEntryKind] = useState<"secret" | "plain">("secret");
   const [key, setKey] = useState("");
+  const [currentKey, setCurrentKey] = useState("");
+  const [renamedDuringSession, setRenamedDuringSession] = useState(false);
   const [value, setValue] = useState("");
   const [showVal, setShowVal] = useState(false);
   const [description, setDescription] = useState("");
@@ -83,6 +99,16 @@ export function SecretModal({
 
   const encryptProviders = providers.filter((p) => p.providerType !== "plain");
   const existingKeySet = useMemo(() => new Set(existingKeys), [existingKeys]);
+  const sameFileKeySet = useMemo(() => new Set(sameFileKeys), [sameFileKeys]);
+
+  const activeProviderType = useMemo(() => {
+    if (!editingSecret || editingSecret.isPlain) return null;
+    const matched = editingSecret.provider
+      ? providers.find((p) => p.name === editingSecret.provider)
+      : providers.find((p) => p.isDefault && p.providerType !== "plain") ??
+        providers.find((p) => p.providerType !== "plain");
+    return matched?.providerType ?? null;
+  }, [editingSecret, providers]);
 
   useEffect(() => {
     if (open) {
@@ -91,6 +117,8 @@ export function SecretModal({
       const defEncProv = encList.find((p) => p.isDefault)?.name ?? encList[0]?.name ?? "";
       setEntryKind(initialKind);
       setKey(activeSecret?.key ?? "");
+      setCurrentKey(activeSecret?.key ?? "");
+      setRenamedDuringSession(false);
       setValue(activeSecret?.isPlain && activeSecret.plainValue !== null ? activeSecret.plainValue : "");
       setShowVal(false);
       setDescription(activeSecret?.description ?? "");
@@ -120,6 +148,8 @@ export function SecretModal({
     } else {
       // Wipe ephemeral in-memory secret input immediately when closed
       setValue("");
+      setCurrentKey("");
+      setRenamedDuringSession(false);
       setShowVal(false);
       setAttributes([]);
       setPendingFocusIndex(null);
@@ -197,14 +227,39 @@ export function SecretModal({
       (entryKind === "plain" && value === (editingSecret?.plainValue ?? "")));
   const valueRequired = !isEdit || kindChanged || entryKind === "plain";
   const cleanedKey = key.trim();
+  const keyChanged = isEdit && cleanedKey !== currentKey;
   const keyError =
-    !isEdit && !isOverride && cleanedKey.length > 0 ? validateSecretName(cleanedKey) : null;
+    !isOverride && cleanedKey.length > 0 ? validateSecretName(cleanedKey) : null;
+  const sameFileConflict =
+    isEdit && keyChanged && !keyError && sameFileKeySet.has(cleanedKey);
+  const otherFileCollisionNotice =
+    isEdit &&
+    keyChanged &&
+    !keyError &&
+    !sameFileConflict &&
+    existingKeySet.has(cleanedKey);
   const keyExistsNotice =
     !isEdit &&
     !isOverride &&
     !keyError &&
     cleanedKey.length > 0 &&
     existingKeySet.has(cleanedKey);
+  const showExternalProviderRenameHint =
+    isEdit &&
+    keyChanged &&
+    !keyError &&
+    !sameFileConflict &&
+    activeProviderType !== null &&
+    activeProviderType !== "age" &&
+    activeProviderType !== "plain";
+
+  const handleClose = () => {
+    if (renamedDuringSession) {
+      setRenamedDuringSession(false);
+      void onAfterSave();
+    }
+    onClose();
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -215,26 +270,50 @@ export function SecretModal({
       if (nameError) {
         throw new Error(nameError);
       }
+      if (sameFileConflict) {
+        throw new Error("当前配置文件已存在同名条目，请更换名称");
+      }
       const cleanedAttributes = sanitizeAttributes();
+      if (!isMetadataOnly && !value.trim()) {
+        throw new Error(
+          entryKind === "plain"
+            ? "请输入有效的变量值（不能仅为空白字符）。"
+            : "请输入有效的密钥值（不能仅为空白字符）。",
+        );
+      }
+
+      const metaChanged =
+        isEdit && editingSecret
+          ? description.trim() !== (editingSecret.description ?? "").trim() ||
+            ifMissing !== (editingSecret.ifMissing ?? "error") ||
+            !attributesEqual(cleanedAttributes, editingSecret.attributes)
+          : false;
+
+      if (keyChanged) {
+        await onRename({
+          scope,
+          targetFile,
+          profile,
+          oldKey: currentKey,
+          newKey: cleanedKey,
+        });
+        setCurrentKey(cleanedKey);
+        setRenamedDuringSession(true);
+      }
 
       if (isMetadataOnly && editingSecret) {
-        await onUpdateMeta(
-          editingSecret.sourcePath,
-          profile,
-          cleanedKey,
-          description.trim() || null,
-          cleanedAttributes,
-          ifMissing || null,
-          editingSecret.url,
-        );
-      } else {
-        if (!value.trim()) {
-          throw new Error(
-            entryKind === "plain"
-              ? "请输入有效的变量值（不能仅为空白字符）。"
-              : "请输入有效的密钥值（不能仅为空白字符）。",
+        if (!keyChanged || metaChanged) {
+          await onUpdateMeta(
+            editingSecret.sourcePath,
+            profile,
+            cleanedKey,
+            description.trim() || null,
+            cleanedAttributes,
+            ifMissing || null,
+            editingSecret.url,
           );
         }
+      } else {
         await onSaveValue({
           scope,
           targetFile,
@@ -251,7 +330,9 @@ export function SecretModal({
         });
       }
 
+      await onAfterSave();
       setValue("");
+      setRenamedDuringSession(false);
       onClose();
     } catch (error) {
       setErr(formatError(error));
@@ -263,21 +344,27 @@ export function SecretModal({
   const modalTitle = isOverride
     ? `在项目中覆盖：${overrideSecret?.key}`
     : isEdit
-      ? `${editingSecret?.isPlain ? "编辑明文" : "编辑密钥"}：${editingSecret?.key}`
+      ? `${editingSecret?.isPlain ? "编辑明文" : "编辑密钥"}：${currentKey || editingSecret?.key}`
       : "新建条目";
 
   const availablePresets = ATTRIBUTE_PRESETS.filter(
     (preset) => !attributes.some((attr) => attr.key.trim().toLowerCase() === preset),
   );
 
-  const keyDescribedBy =
-    !isEdit && !isOverride && (keyError || keyExistsNotice) ? keyStatusId : undefined;
+  const hasKeyFeedback = Boolean(
+    keyError ||
+      sameFileConflict ||
+      otherFileCollisionNotice ||
+      keyExistsNotice ||
+      showExternalProviderRenameHint,
+  );
+  const keyDescribedBy = !isOverride && hasKeyFeedback ? keyStatusId : undefined;
 
   const modalFooter = (
     <div className="flex justify-end gap-2">
       <button
         type="button"
-        onClick={onClose}
+        onClick={handleClose}
         className="rounded-lg border border-slate-200 px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
       >
         取消
@@ -285,7 +372,7 @@ export function SecretModal({
       <button
         type="submit"
         form={formId}
-        disabled={saving || Boolean(keyError)}
+        disabled={saving || Boolean(keyError) || sameFileConflict}
         className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
       >
         {saving
@@ -305,7 +392,7 @@ export function SecretModal({
     <Modal
       open={open}
       title={modalTitle}
-      onClose={onClose}
+      onClose={handleClose}
       footer={modalFooter}
       maxWidthClass="max-w-xl"
     >
@@ -370,9 +457,9 @@ export function SecretModal({
             id="secret-key"
             type="text"
             required
-            disabled={isEdit || isOverride}
+            disabled={isOverride}
             autoFocus={!isEdit && !isOverride}
-            aria-invalid={Boolean(keyError)}
+            aria-invalid={Boolean(keyError || sameFileConflict)}
             aria-describedby={keyDescribedBy}
             value={key}
             onChange={(e) => {
@@ -384,20 +471,39 @@ export function SecretModal({
             autoCapitalize="none"
             spellCheck={false}
             className={`mt-1 w-full rounded-lg border bg-white px-3 py-1.5 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 disabled:bg-slate-100 disabled:text-slate-500 ${
-              keyError
+              keyError || sameFileConflict
                 ? "border-rose-400 focus-visible:outline-2 focus-visible:outline-rose-600"
                 : "border-slate-300 focus-visible:outline-2 focus-visible:outline-emerald-600"
             }`}
           />
-          {!isEdit && !isOverride && keyError && (
-            <p id={keyStatusId} role="alert" className="mt-1 text-[11px] text-rose-600">
-              {keyError}
-            </p>
-          )}
-          {!isEdit && !isOverride && !keyError && keyExistsNotice && (
-            <p id={keyStatusId} className="mt-1 text-[11px] text-amber-600">
-              当前范围已存在同名条目，保存将覆盖原有值
-            </p>
+          {!isOverride && hasKeyFeedback && (
+            <div id={keyStatusId} className="mt-1 space-y-1">
+              {keyError && (
+                <p role="alert" className="text-[11px] text-rose-600">
+                  {keyError}
+                </p>
+              )}
+              {sameFileConflict && (
+                <p role="alert" className="text-[11px] text-rose-600">
+                  当前配置文件已存在同名条目，请更换名称
+                </p>
+              )}
+              {otherFileCollisionNotice && (
+                <p className="text-[11px] text-amber-600">
+                  当前范围的其他配置文件中已存在同名条目，重命名后将按配置优先级生效
+                </p>
+              )}
+              {keyExistsNotice && (
+                <p className="text-[11px] text-amber-600">
+                  当前范围已存在同名条目，保存将覆盖原有值
+                </p>
+              )}
+              {showExternalProviderRenameHint && (
+                <p className="text-[11px] text-slate-500">
+                  重命名仅更新配置中的变量名，原存储后端中的条目引用保持不变。
+                </p>
+              )}
+            </div>
           )}
         </div>
 

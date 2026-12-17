@@ -27,6 +27,7 @@ import { api } from "../api";
 import type {
   ImportDotenvRequest,
   ProviderInfo,
+  RenameSecretRequest,
   ScopeTarget,
   SecretAttribute,
   SecretMetadata,
@@ -686,6 +687,12 @@ export function SecretsView({
 
   const inheritedPanelId = useId();
   const existingKeys = useMemo(() => secrets.map((s) => s.key), [secrets]);
+  const sameFileKeys = useMemo(() => {
+    if (!editingSecret) return [];
+    return secrets
+      .filter((s) => s.sourcePath === editingSecret.sourcePath && s.key !== editingSecret.key)
+      .map((s) => s.key);
+  }, [secrets, editingSecret]);
 
   // Silent security hygiene: clear in-memory revealed values on blur, hidden tab, or scope/profile change.
   useEffect(() => {
@@ -1057,9 +1064,18 @@ export function SecretsView({
         editingSecret={editingSecret}
         overrideSecret={overrideSecret}
         existingKeys={existingKeys}
+        sameFileKeys={sameFileKeys}
+        onRename={async (req: RenameSecretRequest) => {
+          await api.renameSecret(req);
+          setRevealed((prev) => {
+            if (prev[req.oldKey] === undefined) return prev;
+            const next = { ...prev };
+            delete next[req.oldKey];
+            return next;
+          });
+        }}
         onSaveValue={async (req: SetSecretRequest) => {
           await api.setSecret(req);
-          await onRefresh();
         }}
         onUpdateMeta={async (sourcePath, prof, key, description, attributes, ifMissing, url) => {
           await api.updateSecretMeta({
@@ -1071,8 +1087,8 @@ export function SecretsView({
             ifMissing,
             url,
           });
-          await onRefresh();
         }}
+        onAfterSave={onRefresh}
       />
 
       <ImportEnvModal

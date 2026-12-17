@@ -2,8 +2,8 @@ use crate::config_editor;
 use crate::models::{
     AuditConfig, AuditEntry, AuditQueryRequest, CheckReport, DesktopAuditEvent, DotenvPreviewItem,
     ImportDotenvRequest, ImportResult, ProfileSummary, ProviderInfo, ProviderTestResult,
-    ScopeBundle, ScopeOverview, ScopeTarget, SecretMetadata, SetSecretRequest, SystemStatus,
-    TargetConfigFile,
+    RenameSecretRequest, ScopeBundle, ScopeOverview, ScopeTarget, SecretMetadata, SetSecretRequest,
+    SystemStatus, TargetConfigFile,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -850,6 +850,40 @@ if (-not $exists) {
         }
         args.push("--".into());
         args.push(key.into());
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = self.exec_fnox(custom_bin, Some(&cwd), &arg_refs, None, false)?;
+        if out.status_code != 0 {
+            return Err(clean_cli_error(&out));
+        }
+        Ok(())
+    }
+
+    pub fn rename_secret(
+        &self,
+        custom_bin: Option<&str>,
+        req: &RenameSecretRequest,
+    ) -> Result<(), String> {
+        let old_key = req.old_key.trim();
+        let new_key = req.new_key.trim();
+        if old_key.is_empty() {
+            return Err("原名称不能为空。".into());
+        }
+        config_editor::validate_secret_name(new_key)?;
+        if old_key == new_key {
+            return Ok(());
+        }
+
+        let cwd = self.resolve_scope_cwd(&req.scope)?;
+        let (mut args, is_global) =
+            build_write_target_args(&req.scope, req.target_file, &req.profile);
+        args.push("rename".into());
+        if is_global {
+            args.push("-g".into());
+        }
+        args.push("--".into());
+        args.push(old_key.into());
+        args.push(new_key.into());
+
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let out = self.exec_fnox(custom_bin, Some(&cwd), &arg_refs, None, false)?;
         if out.status_code != 0 {
@@ -3176,6 +3210,233 @@ mod tests {
             .list_secrets_metadata(None, &dot_scope, "default")
             .unwrap();
         assert!(list_after_rm.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn isolated_rename_secret_global_local_profile_and_conflicts() {
+        let (root, runner) = isolated_runner("rename_secret");
+        if !runner.system_status(None).fnox_found {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+
+        config_editor::quick_setup_global(&runner.global_config_dir(), "age", false).unwrap();
+
+        // 1. Global age secret rename: preserves plaintext, description, attributes & TOML comments
+        runner
+            .set_secret(
+                None,
+                &SetSecretRequest {
+                    scope: ScopeTarget::Global,
+                    target_file: TargetConfigFile::Global,
+                    profile: "default".into(),
+                    key: "OLD_GLOBAL_KEY".into(),
+                    value: "global_secret_val".into(),
+                    provider: None,
+                    description: Some("primary db".into()),
+                    attributes: vec![crate::models::SecretAttribute {
+                        key: "user".into(),
+                        value: "alice".into(),
+                    }],
+                    if_missing: Some("error".into()),
+                    url: None,
+                    default_value: None,
+                    as_plain: false,
+                },
+            )
+            .unwrap();
+        let global_cfg_path = runner.global_config_file();
+        let raw_before = fs::read_to_string(&global_cfg_path).unwrap();
+        fs::write(&global_cfg_path, format!("# Keep global comment\n{raw_before}")).unwrap();
+
+        runner
+            .rename_secret(
+                None,
+                &RenameSecretRequest {
+                    scope: ScopeTarget::Global,
+                    target_file: TargetConfigFile::Global,
+                    profile: "default".into(),
+                    old_key: "OLD_GLOBAL_KEY".into(),
+                    new_key: "NEW_GLOBAL_KEY".into(),
+                },
+            )
+            .unwrap();
+
+        let global_after = fs::read_to_string(&global_cfg_path).unwrap();
+        assert!(global_after.contains("# Keep global comment"));
+        let global_list = runner
+            .list_secrets_metadata(None, &ScopeTarget::Global, "default")
+            .unwrap();
+        assert!(!global_list.iter().any(|s| s.key == "OLD_GLOBAL_KEY"));
+        let renamed_global = global_list
+            .iter()
+            .find(|s| s.key == "NEW_GLOBAL_KEY")
+            .unwrap();
+        assert_eq!(renamed_global.description.as_deref(), Some("primary db"));
+        assert_eq!(
+            renamed_global.attributes,
+            vec![crate::models::SecretAttribute {
+                key: "user".into(),
+                value: "alice".into(),
+            }]
+        );
+        assert_eq!(
+            runner
+                .reveal_secret_single(None, &ScopeTarget::Global, "default", "NEW_GLOBAL_KEY")
+                .unwrap(),
+            "global_secret_val"
+        );
+
+        // 2. Project fnox.local.toml & non-default profile ("staging")
+        let proj_path = root.join("proj");
+        fs::create_dir_all(&proj_path).unwrap();
+        let proj_scope = ScopeTarget::Project {
+            path: proj_path.to_string_lossy().to_string(),
+        };
+
+        runner
+            .set_secret(
+                None,
+                &SetSecretRequest {
+                    scope: proj_scope.clone(),
+                    target_file: TargetConfigFile::ProjectLocal,
+                    profile: "default".into(),
+                    key: "LOCAL_OLD".into(),
+                    value: "local_val".into(),
+                    provider: None,
+                    description: None,
+                    attributes: Vec::new(),
+                    if_missing: Some("error".into()),
+                    url: None,
+                    default_value: None,
+                    as_plain: false,
+                },
+            )
+            .unwrap();
+        runner
+            .rename_secret(
+                None,
+                &RenameSecretRequest {
+                    scope: proj_scope.clone(),
+                    target_file: TargetConfigFile::ProjectLocal,
+                    profile: "default".into(),
+                    old_key: "LOCAL_OLD".into(),
+                    new_key: "LOCAL_NEW".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            runner
+                .reveal_secret_single(None, &proj_scope, "default", "LOCAL_NEW")
+                .unwrap(),
+            "local_val"
+        );
+
+        runner
+            .set_secret(
+                None,
+                &SetSecretRequest {
+                    scope: proj_scope.clone(),
+                    target_file: TargetConfigFile::ProjectMain,
+                    profile: "staging".into(),
+                    key: "STG_OLD".into(),
+                    value: "stg_val".into(),
+                    provider: None,
+                    description: None,
+                    attributes: Vec::new(),
+                    if_missing: Some("error".into()),
+                    url: None,
+                    default_value: None,
+                    as_plain: false,
+                },
+            )
+            .unwrap();
+        runner
+            .rename_secret(
+                None,
+                &RenameSecretRequest {
+                    scope: proj_scope.clone(),
+                    target_file: TargetConfigFile::ProjectMain,
+                    profile: "staging".into(),
+                    old_key: "STG_OLD".into(),
+                    new_key: "STG_NEW".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            runner
+                .reveal_secret_single(None, &proj_scope, "staging", "STG_NEW")
+                .unwrap(),
+            "stg_val"
+        );
+
+        // 3. Invalid new_key must fail before touching files
+        let proj_main_before = fs::read_to_string(proj_path.join("fnox.toml")).unwrap();
+        for bad_new in ["1BAD", "MY-KEY"] {
+            let err_res = runner.rename_secret(
+                None,
+                &RenameSecretRequest {
+                    scope: proj_scope.clone(),
+                    target_file: TargetConfigFile::ProjectMain,
+                    profile: "staging".into(),
+                    old_key: "STG_NEW".into(),
+                    new_key: bad_new.into(),
+                },
+            );
+            assert!(err_res.is_err(), "{bad_new} should be rejected");
+        }
+        assert_eq!(
+            fs::read_to_string(proj_path.join("fnox.toml")).unwrap(),
+            proj_main_before
+        );
+
+        // 4. Same-file collision must fail
+        runner
+            .set_secret(
+                None,
+                &SetSecretRequest {
+                    scope: proj_scope.clone(),
+                    target_file: TargetConfigFile::ProjectMain,
+                    profile: "staging".into(),
+                    key: "STG_EXISTING".into(),
+                    value: "other_val".into(),
+                    provider: None,
+                    description: None,
+                    attributes: Vec::new(),
+                    if_missing: Some("error".into()),
+                    url: None,
+                    default_value: None,
+                    as_plain: false,
+                },
+            )
+            .unwrap();
+        let conflict_res = runner.rename_secret(
+            None,
+            &RenameSecretRequest {
+                scope: proj_scope.clone(),
+                target_file: TargetConfigFile::ProjectMain,
+                profile: "staging".into(),
+                old_key: "STG_NEW".into(),
+                new_key: "STG_EXISTING".into(),
+            },
+        );
+        assert!(conflict_res.is_err());
+
+        // 5. No-op rename (old_key == new_key) returns Ok(())
+        runner
+            .rename_secret(
+                None,
+                &RenameSecretRequest {
+                    scope: proj_scope.clone(),
+                    target_file: TargetConfigFile::ProjectMain,
+                    profile: "staging".into(),
+                    old_key: "STG_NEW".into(),
+                    new_key: "STG_NEW".into(),
+                },
+            )
+            .unwrap();
 
         let _ = fs::remove_dir_all(&root);
     }

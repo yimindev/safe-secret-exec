@@ -54,6 +54,7 @@ pub fn run() {
             commands::set_secret,
             commands::update_secret_meta,
             commands::remove_secret,
+            commands::rename_secret,
             commands::reveal_secret,
             commands::preview_dotenv,
             commands::import_dotenv,

@@ -142,6 +142,16 @@ pub struct UpdateSecretMetaRequest {
     pub url: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameSecretRequest {
+    pub scope: ScopeTarget,
+    pub target_file: TargetConfigFile,
+    pub profile: String,
+    pub old_key: String,
+    pub new_key: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckReport {

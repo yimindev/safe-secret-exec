@@ -12,6 +12,7 @@ import type {
   InstallCliResult,
   ProviderInfo,
   ProviderTestResult,
+  RenameSecretRequest,
   ScopeBundle,
   ScopeOverview,
   ScopeTarget,
@@ -59,6 +60,8 @@ export const api = {
     profile: string,
     key: string,
   ) => invoke<void>("remove_secret", { scope, targetFile, profile, key }),
+  renameSecret: (request: RenameSecretRequest) =>
+    invoke<void>("rename_secret", { request }),
 
   // Single-row on-demand decryption only — NEVER called during list/switch.
   revealSecret: (

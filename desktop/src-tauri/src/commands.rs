@@ -4,8 +4,8 @@ use crate::fnox_cli::FnoxRunner;
 use crate::models::{
     AppPreferences, AuditConfig, AuditEntry, AuditQueryRequest, CheckReport, DotenvPreviewItem,
     ImportDotenvRequest, ImportResult, InstallCliResult, ProviderInfo, ProviderTestResult,
-    ScopeBundle, ScopeOverview, ScopeTarget, SecretMetadata, SetSecretRequest, SystemStatus,
-    TargetConfigFile, UpdateSecretMetaRequest,
+    RenameSecretRequest, ScopeBundle, ScopeOverview, ScopeTarget, SecretMetadata, SetSecretRequest,
+    SystemStatus, TargetConfigFile, UpdateSecretMetaRequest,
 };
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -203,6 +203,15 @@ pub fn remove_secret(
     state
         .runner
         .remove_secret(custom.as_deref(), &scope, target_file, &profile, &key)
+}
+
+#[tauri::command(async)]
+pub fn rename_secret(
+    state: State<'_, AppState>,
+    request: RenameSecretRequest,
+) -> Result<(), String> {
+    let custom = custom_fnox(&state)?;
+    state.runner.rename_secret(custom.as_deref(), &request)
 }
 
 #[tauri::command(async)]

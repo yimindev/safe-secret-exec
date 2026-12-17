@@ -104,6 +104,14 @@ export interface UpdateSecretMetaRequest {
   url: string | null;
 }
 
+export interface RenameSecretRequest {
+  scope: ScopeTarget;
+  targetFile: TargetConfigFile;
+  profile: string;
+  oldKey: string;
+  newKey: string;
+}
+
 export interface CheckReport {
   healthy: boolean;
   summary: string;
