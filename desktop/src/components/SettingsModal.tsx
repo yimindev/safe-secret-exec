@@ -401,7 +401,7 @@ export function SettingsModal({
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
                     <span className="font-mono font-medium text-slate-900">
-                      fnox UI v{systemStatus?.appVersion ?? "0.4.2"}
+                      fnox UI v{systemStatus?.appVersion ?? "0.5.0"}
                     </span>
                     <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
                       {systemStatus?.bundledFnoxPath ? "完整版" : "轻量版"}
@@ -489,7 +489,7 @@ export function SettingsModal({
               <div className="flex justify-between gap-2">
                 <span>应用版本:</span>
                 <span className="font-mono text-slate-900">
-                  v{systemStatus?.appVersion ?? "0.4.2"}
+                  v{systemStatus?.appVersion ?? "0.5.0"}
                 </span>
               </div>
               <div className="flex justify-between gap-2">
@@ -622,7 +622,7 @@ export function SettingsModal({
 
         <div className="flex items-center justify-between pt-1">
           <span className="font-mono text-[11px] text-slate-400">
-            fnox UI v{systemStatus?.appVersion ?? "0.4.2"}
+            fnox UI v{systemStatus?.appVersion ?? "0.5.0"}
           </span>
           <button
             type="button"
