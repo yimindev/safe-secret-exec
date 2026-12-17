@@ -84,7 +84,7 @@ jobs:
             for attempt in 1 2; do
               detach_leftover_dmg
               rm -rf "$DMG_DIR" "$MACOS_DIR"
-              if pnpm --dir desktop tauri build --target "$TRIPLE" --config src-tauri/tauri.updater.conf.json "$@" --ci; then
+              if pnpm --dir desktop tauri bundle --target "$TRIPLE" --config src-tauri/tauri.updater.conf.json "$@" --ci; then
                 BUILT_DMG=$(find "$DMG_DIR" -maxdepth 1 -name '*.dmg' | head -n 1 || true)
                 if [[ -n "$BUILT_DMG" ]]; then
                   cp "$BUILT_DMG" "$OUT_DMG"
@@ -137,8 +137,11 @@ jobs:
             local TRIPLE="$1"
             local ARCH="$2"
 
-            # 1. Lite (UI only)
+            # Compile Rust & frontend once per target arch, then bundle Lite & Full from the same binary
             rm -rf desktop/src-tauri/binaries
+            pnpm --dir desktop tauri build --no-bundle --target "$TRIPLE" --config src-tauri/tauri.updater.conf.json --ci
+
+            # 1. Lite (UI only)
             build_macos_variant \
               "$TRIPLE" \
               "release-artifacts/fnox-UI_${VERSION}_${ARCH}-lite.dmg" \
@@ -156,7 +159,7 @@ jobs:
               exit 1
             fi
             cp "$FNOX_BIN" "desktop/src-tauri/binaries/fnox-${TRIPLE}"
-            chmod +x "desktop/src-tauri/binaries/fnox-${TRIPLE}"
+            chmod 755 "desktop/src-tauri/binaries/fnox-${TRIPLE}"
 
             build_macos_variant \
               "$TRIPLE" \
@@ -225,9 +228,13 @@ jobs:
           $nsisDir = "desktop/src-tauri/target/$triple/release/bundle/nsis"
           New-Item -ItemType Directory -Force -Path "release-artifacts" | Out-Null
 
-          # 1. Lite (UI only)
+          # Compile Rust & frontend once, then bundle Lite & Full installers
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "desktop/src-tauri/binaries", $nsisDir
-          pnpm --dir desktop tauri build --target $triple --config src-tauri/tauri.updater.conf.json --ci
+          pnpm --dir desktop tauri build --no-bundle --target $triple --config src-tauri/tauri.updater.conf.json --ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # 1. Lite (UI only)
+          pnpm --dir desktop tauri bundle --target $triple --config src-tauri/tauri.updater.conf.json --ci
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $liteExe = Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" | Select-Object -First 1
           if (-not $liteExe) { throw "Lite setup.exe not found" }
@@ -247,7 +254,7 @@ jobs:
           Copy-Item $fnoxExe.FullName "desktop/src-tauri/binaries/fnox-$triple.exe"
 
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $nsisDir
-          pnpm --dir desktop tauri build --target $triple --config src-tauri/tauri.updater.conf.json --config src-tauri/tauri.bundled.conf.json --ci
+          pnpm --dir desktop tauri bundle --target $triple --config src-tauri/tauri.updater.conf.json --config src-tauri/tauri.bundled.conf.json --ci
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $fullExe = Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" | Select-Object -First 1
           if (-not $fullExe) { throw "Full setup.exe not found" }
@@ -317,6 +324,7 @@ jobs:
             const dir = "release-assets";
             const baseUrl = `https://github.com/${REPO}/releases/download/${TAG}`;
 
+            const unifiedPlatforms = {};
             for (const variant of ["lite", "full"]) {
               const specs = {
                 "darwin-aarch64": `fnox-UI_${VERSION}_aarch64-${variant}.app.tar.gz`,
@@ -337,10 +345,12 @@ jobs:
                 if (!signature) {
                   throw new Error(`Empty updater signature: ${sigPath}`);
                 }
-                platforms[platform] = {
+                const entry = {
                   signature,
                   url: `${baseUrl}/${filename}`,
                 };
+                platforms[platform] = entry;
+                unifiedPlatforms[`${platform}-${variant}`] = entry;
               }
               const manifest = {
                 version: VERSION,
@@ -353,6 +363,19 @@ jobs:
                 JSON.stringify(manifest, null, 2) + "\n"
               );
             }
+            fs.writeFileSync(
+              path.join(dir, "latest.json"),
+              JSON.stringify(
+                {
+                  version: VERSION,
+                  notes: CHANGES,
+                  pub_date: PUB_DATE,
+                  platforms: unifiedPlatforms,
+                },
+                null,
+                2
+              ) + "\n"
+            );
           '
 
           rm -f release-assets/*.sig

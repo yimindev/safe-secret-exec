@@ -1,12 +1,5 @@
 {
   "bundle": {
     "externalBin": ["binaries/fnox"]
-  },
-  "plugins": {
-    "updater": {
-      "endpoints": [
-        "https://github.com/yimindev/safe-secret-exec/releases/latest/download/latest-full.json"
-      ]
-    }
   }
 }

@@ -10,12 +10,27 @@ use fnox_cli::FnoxRunner;
 use std::sync::Mutex;
 use tauri::Manager;
 
+fn resolve_updater_target() -> Option<String> {
+    let base = tauri_plugin_updater::target()?;
+    let channel = if fnox_cli::find_bundled_fnox_binary().is_some() {
+        "full"
+    } else {
+        "lite"
+    };
+    Some(format!("{base}-{channel}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let mut updater_builder = tauri_plugin_updater::Builder::new();
+    if let Some(target) = resolve_updater_target() {
+        updater_builder = updater_builder.target(target);
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(updater_builder.build())
         .setup(|app| {
             let app_data_dir = app
                 .path()
@@ -67,4 +82,15 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_updater_target_defaults_to_lite_without_sidecar() {
+        let base = tauri_plugin_updater::target().expect("supported desktop target");
+        assert_eq!(resolve_updater_target(), Some(format!("{base}-lite")));
+    }
 }
