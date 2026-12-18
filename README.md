@@ -42,4 +42,4 @@ Agent：
 - **Agent 规范**（`skill/safe-secret-exec/`）：独立可分发的纯 Markdown Skill
 - **辅助脚本**（`scripts/`）：`fnox` 初始化与安全基线验证脚本
 
-参与开发或 AI 协作请参考 [AGENTS.md](AGENTS.md)。
+社区讨论在 [LINUX DO](https://linux.do)。
